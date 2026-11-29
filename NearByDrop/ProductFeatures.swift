@@ -24,24 +24,34 @@ final class ConnectionPathEvidence: ObservableObject {
     deinit { monitor.cancel() }
 }
 
-final class ConnectionDoctorWindowController: NSWindowController {
+final class ConnectionDoctorWindowController: NSWindowController, NSWindowDelegate {
+    private let model: TransferModel
+
     init(model: TransferModel) {
+        self.model = model
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 560),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Connection Doctor"
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 440, height: 360)
         super.init(window: window)
+        window.delegate = self
         window.contentView = NSHostingView(rootView: ConnectionDoctorView(model: model, onClose: { [weak self] in self?.close() }))
     }
 
     required init?(coder: NSCoder) { nil }
 
     func show() {
+        model.startSendingDiscovery()
+        UsageAnalytics.recordOperational(.troubleshootingUsed)
         window?.positionOnInteractionScreen()
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if model.tab != .send && !model.showingQR { model.stopSendingDiscovery() }
     }
 }
 
@@ -96,8 +106,6 @@ struct ConnectionDoctorView: View {
         }.padding(16)
         }.frame(minWidth: 440, minHeight: 360).nearbyThemedWindow()
         .onExitCommand(perform: close)
-        .onAppear { model.startSendingDiscovery(); UsageAnalytics.recordOperational(.troubleshootingUsed) }
-        .onDisappear { if model.tab != .send && !model.showingQR { model.stopSendingDiscovery() } }
     }
 
     private func close() {
