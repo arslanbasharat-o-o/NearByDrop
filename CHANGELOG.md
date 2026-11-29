@@ -7,7 +7,7 @@
 - Keep screenshot Cancel available during preparation and discard results after cancellation.
 - Confirm clearing transfer history with an explicit Cancel option; transferred files remain untouched.
 - Add Cancel for update checks and downloads; verification and installation finish without interruption.
-- Keep automatic update checks and downloads enabled, including upgrades from previously disabled preferences. Background updates install and restart when wireless and USB transfers are idle.
+- Keep automatic update checks and downloads enabled, including upgrades from previously disabled preferences. Background updates install and restart when transfers and unfinished sharing tasks are idle.
 - Add Forest Trail, Lavender Sky and Ember Glow with tested text and button contrast.
 - Update website dependencies and SwiftProtobuf; regenerate the website bundle for reproducible builds.
 - Preserve signed Sparkle feed/archive verification and the existing distribution model: universal macOS 14+, ad hoc signed, not notarized.

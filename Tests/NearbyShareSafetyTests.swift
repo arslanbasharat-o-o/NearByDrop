@@ -1379,6 +1379,29 @@ private final class IndexedInboundConnection: InboundNearbyConnection {
 
 
 final class AppUpdaterTests: XCTestCase {
+    func testAutomaticRestartWaitsForStagedWork() {
+        let updater = AppUpdater()
+        updater.canAutomaticallyInstall = { false }
+        var installations = 0
+        updater.showReady(toInstallAndRelaunch: { _ in installations += 1 })
+        updater.resumeDeferredInstallationIfPossible()
+        XCTAssertEqual(installations, 0)
+        XCTAssertFalse(updater.canRestart)
+        updater.canAutomaticallyInstall = { true }
+        updater.resumeDeferredInstallationIfPossible()
+        XCTAssertEqual(installations, 1)
+    }
+
+    func testExplicitRestartCanProceedPastStagedWork() {
+        let updater = AppUpdater()
+        updater.canAutomaticallyInstall = { false }
+        var installations = 0
+        updater.showReady(toInstallAndRelaunch: { _ in installations += 1 })
+        updater.install()
+        updater.resumeDeferredInstallationIfPossible()
+        XCTAssertEqual(installations, 1)
+    }
+
     func testCheckCancellationRunsOnceAndClearsBusyState() {
         let updater = AppUpdater()
         var cancellations = 0

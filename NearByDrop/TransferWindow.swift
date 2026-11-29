@@ -40,6 +40,12 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
         }
     }
     @Published var urls: [URL] = []
+    @Published private(set) var preparingFiles = false
+    var hasPendingSharingWork: Bool {
+        preparingFiles || !urls.isEmpty || choosingRecipient || scanning || showingQR || waitingForQR
+            || isShowingUtilitySheet || isChoosingFiles || isChoosingDirectory
+            || usb.busy || usb.isChoosingFiles || !usb.selectedItemIds.isEmpty
+    }
     @Published var devices: [RemoteDeviceInfo] = []
     @Published var advertisement = NearbyConnectionManager.AdvertisementState.idle
     @Published var qrImage: NSImage?
@@ -400,6 +406,7 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
         }
         selectionGeneration = UUID()
         let generation = selectionGeneration
+        preparingFiles = !newURLs.isEmpty
         scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() }
         scopedURLs = []
         selectedSourceURLs = newURLs
@@ -430,6 +437,7 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
                 newScopedURLs.forEach { $0.stopAccessingSecurityScopedResource() }
                 return
             }
+            self.preparingFiles = false
             newScopedURLs.forEach { $0.stopAccessingSecurityScopedResource() }
             self.selectedFileSnapshot = selection
             self.urls = selection.urls

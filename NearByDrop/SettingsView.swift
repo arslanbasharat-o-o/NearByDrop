@@ -547,7 +547,7 @@ struct SettingsView: View {
 
                 settingsRow(
                     title: "Automatic updates are always on",
-                    subtitle: "Checks and downloads run in the background. Updates restart the app when transfers are idle."
+                    subtitle: "Checks and downloads run in the background. Restarts wait for transfers, staged files and sharing drafts."
                 ) {
                     Label("On", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(theme.successColor)

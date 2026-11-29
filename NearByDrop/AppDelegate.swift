@@ -47,11 +47,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
             guard let model=self?.model else { return false }
             return !model.sending && model.incoming.isEmpty && !model.usb.transferring
         }
+        AppUpdater.shared.canAutomaticallyInstall = { [weak self] in
+            guard let model = self?.model else { return false }
+            return !model.hasPendingSharingWork
+        }
         AppUpdater.shared.onAvailabilityChanged = { [weak self] available in
             self?.statusItem?.button?.title = available ? " •" : ""
             self?.statusItem?.button?.setAccessibilityLabel(available ? "Nearby Drop, update available" : "Nearby Drop")
         }
-        updateIdleObserver = Publishers.CombineLatest3(model.$sending, model.$incoming, model.usb.$transferring)
+        updateIdleObserver = model.objectWillChange.merge(with: model.usb.objectWillChange)
             .receive(on: RunLoop.main)
             .sink { _ in AppUpdater.shared.resumeDeferredInstallationIfPossible() }
         model.onConsent = { [weak self] id, accept in self?.consent(id, accept: accept) }
@@ -435,7 +439,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
         completionHandler([.banner, .sound])
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if AppUpdater.shared.busy && !AppUpdater.shared.canInstall() {
+        if AppUpdater.shared.busy && !AppUpdater.shared.canRestart {
             AppUpdater.shared.deferInstallationForTransfer()
             return .terminateCancel
         }

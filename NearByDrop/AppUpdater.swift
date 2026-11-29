@@ -12,10 +12,13 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
     @Published private(set) var canCancel = false
     @Published private(set) var lastCheckedAt: Date?
     var canInstall: () -> Bool = { true }
+    var canAutomaticallyInstall: () -> Bool = { true }
+    var canRestart: Bool { canInstall() && (!isAutomaticUpdate || canAutomaticallyInstall()) }
     var onAvailabilityChanged: ((Bool) -> Void)?
     private var installReply: ((SPUUserUpdateChoice) -> Void)?
     private var retryTermination: (() -> Void)?
     private var installationDeferred = false
+    private var isAutomaticUpdate = true
     private var cancelReply: (() -> Void)? {
         didSet { canCancel = cancelReply != nil }
     }
@@ -57,7 +60,13 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
     }
 
     func install() {
-        guard canInstall() else { message = "Finish the current transfer to install the update."; return }
+        isAutomaticUpdate = false
+        performInstallation()
+    }
+
+    private func performInstallation() {
+        guard canRestart else { message = "Finish the current sharing task to install the update."; return }
+        installationDeferred = false
         if let retry = retryTermination {
             retryTermination = nil
             busy = true
@@ -73,21 +82,23 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
     }
 
     func resumeDeferredInstallationIfPossible() {
-        guard installationDeferred, canInstall() else { return }
+        guard installationDeferred, canRestart else { return }
         installationDeferred = false
-        install()
+        performInstallation()
     }
 
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
         reply(SUUpdatePermissionResponse(automaticUpdateChecks: true, sendSystemProfile: false))
     }
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        isAutomaticUpdate = false
         cancelReply = cancellation
         busy = true
         message = "Checking for updates…"
         updateDetail = ""
     }
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        isAutomaticUpdate = !state.userInitiated
         cancelReply = nil
         version = appcastItem.displayVersionString
         message = "Version \(appcastItem.displayVersionString) is available."
@@ -105,7 +116,7 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
         busy = false
         onAvailabilityChanged?(true)
         if !state.userInitiated {
-            if state.stage == .installing && !canInstall() {
+            if state.stage == .installing && !canRestart {
                 deferInstallationForTransfer()
                 return
             }
@@ -167,11 +178,11 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
     func showExtractionReceivedProgress(_ progress: Double) {}
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
         cancelReply = nil
-        guard canInstall() else {
+        guard canRestart else {
             installationDeferred = true
             installReply = reply
             busy = false
-            message = "Update ready. Finish the transfer to install it."
+            message = "Update ready. Finish sharing, or choose Update & Restart."
             return
         }
         message = "Installing update…"
@@ -181,13 +192,13 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
         message = "Installing update…"
         if !applicationTerminated {
             retryTermination = retryTerminatingApplication
-            if !canInstall() { deferInstallationForTransfer() }
+            if !canRestart { deferInstallationForTransfer() }
         }
     }
     func deferInstallationForTransfer() {
         installationDeferred = true
         busy = false
-        message = "Finish the transfer to update."
+        message = "Update ready. Finish sharing, or choose Update & Restart."
     }
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) { acknowledgement() }
     func dismissUpdateInstallation() { cancelReply = nil; busy = false }

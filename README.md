@@ -21,7 +21,7 @@
 - Resize Connection Doctor; its actions stay visible while details scroll.
 - Cancel screenshot preparation or update checks and downloads.
 - Try Forest Trail, Lavender Sky and Ember Glow in Appearance.
-- Automatic updates stay on and restart the app after active transfers finish.
+- Automatic updates stay on and restart the app after transfers and unfinished sharing tasks finish.
 
 [2.6 release notes](https://github.com/arslanbasharat-o-o/NearByDrop/releases/tag/v2.6.0)
 
