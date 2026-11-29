@@ -225,7 +225,7 @@ import re,sys
 html=open(sys.argv[1]).read()
 match=re.search(r'<h3>App opens by day[^<]*</h3>(.*?)</article>',html,re.S)
 assert match, 'Missing activity timeline'
-dates=re.findall(r'<span>([0-9]{4}-[0-9]{2}-[0-9]{2})</span>',match[1])
+dates=re.findall(r'<span(?: data-day="[0-9]{2}")?>([0-9]{4}-[0-9]{2}-[0-9]{2})</span>',match[1])
 assert len(dates)==3 and dates==sorted(dates), 'Timeline must be chronological, not ranked by count'
 assert re.search(r'First launches</span><strong>1</strong>',html), 'First launches must count distinct reporting installations'
 assert '<details class="event-log" >' in html, 'Raw events should be collapsed by default'

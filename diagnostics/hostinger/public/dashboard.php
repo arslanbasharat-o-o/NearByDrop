@@ -20,7 +20,14 @@ function nd_bars(string $title,array $values,int $limit=10,bool $ranked=true): v
  echo '<article class="panel"><h3>'.nd_h($title).'</h3>';
  if($ranked)arsort($values);$max=max(array_merge([1],array_values($values)));
  if(!$values)echo '<p class="empty">No reports for this selection.</p>';
- foreach(array_slice($values,0,$limit,true) as $label=>$count)echo '<div class="bar"><span>'.nd_h(nd_label((string)$label)).'</span><meter min="0" max="'.$max.'" value="'.(int)$count.'">'.(int)$count.'</meter><b>'.number_format((int)$count).'</b></div>';
+ if(!$ranked&&$values)echo '<div class="timeline-grid" style="--days:'.min($limit,count($values)).'">';
+ foreach(array_slice($values,0,$limit,true) as $label=>$count){
+  $day=$ranked?'':' data-day="'.nd_h(substr((string)$label,8)).'"';
+  echo '<div class="bar"><span'.$day.'>'.nd_h(nd_label((string)$label)).'</span><meter aria-label="'.nd_h((string)$label).'" min="0" max="'.$max.'" value="'.(int)$count.'">'.(int)$count.'</meter><b>'.number_format((int)$count).'</b>';
+  if(!$ranked)echo '<i class="timeline-fill" aria-hidden="true" style="height:'.max(1,(int)round(112*$count/$max)).'px"></i>';
+  echo '</div>';
+ }
+ if(!$ranked&&$values)echo '</div>';
  if(count($values)>$limit)echo '<p class="muted">Top '.(int)$limit.' shown.</p>';
  echo '</article>';
 }
