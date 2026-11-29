@@ -124,7 +124,6 @@ struct SettingsView: View {
     @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var favorites = FavoriteRecipients.shared
     @ObservedObject private var feedback = FeedbackManager.shared
-    @ObservedObject private var updater = AppUpdater.shared
     @State private var customName: String = ""
     @State private var showingDiagnosticsPreview = false
     @State private var diagnosticsReport = ""

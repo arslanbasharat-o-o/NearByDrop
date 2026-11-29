@@ -80,8 +80,17 @@ struct ConnectionDoctorView: View {
         }
         Divider()
         HStack {
-            Button("Use QR") { close(); model.tab = .receive; model.scanning = true; NotificationCenter.default.post(name: .didFinishChoosingFiles, object: nil) }.buttonStyle(.nearbySecondary)
-            Button("Use USB") { close(); model.tab = .usb; NotificationCenter.default.post(name: .didFinishChoosingFiles, object: nil) }.buttonStyle(.nearbySecondary)
+            Button("Use QR") {
+                model.tab = .receive
+                model.scanning = true
+                close()
+                NotificationCenter.default.post(name: .didFinishChoosingFiles, object: nil)
+            }.buttonStyle(.nearbySecondary)
+            Button("Use USB") {
+                model.tab = .usb
+                close()
+                NotificationCenter.default.post(name: .didFinishChoosingFiles, object: nil)
+            }.buttonStyle(.nearbySecondary)
             Spacer()
             Button("Done", action: close).buttonStyle(.nearbyPrimary).keyboardShortcut(.defaultAction)
         }.padding(16)
