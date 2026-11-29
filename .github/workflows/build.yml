@@ -17,7 +17,8 @@ permissions:
 
 concurrency:
   group: build-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # New branch revisions supersede old checks; tagged release builds always finish.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   diagnostics:

@@ -6,7 +6,7 @@
 - Keep supported JSON-LD and add checks against obsolete download URLs and misleading trust claims.
 - Clarify diagnostics counts and filter scopes, show activity chronologically, and collapse raw historical events.
 - Add date shortcuts and explain the finalized-job success-rate denominator without changing collection or retention.
-- Cancel superseded pull-request CI revisions while preserving main and release builds.
+- Cancel superseded branch CI revisions while preserving tagged release builds.
 
 # 2.6.0 (27)
 
