@@ -799,6 +799,7 @@ struct MenuView: View {
     @State private var isDragging = false
     @State private var showingText = false
     @State private var showingScreenshot = false
+    @State private var showingClearHistoryConfirmation = false
     @ObservedObject private var favorites = FavoriteRecipients.shared
 
     static func preferredHeight(for model: TransferModel) -> CGFloat {
@@ -980,7 +981,13 @@ struct MenuView: View {
         .frame(width: NearbyWindowMetrics.menuPopoverWidth, height: preferredHeight)
         .nearbyThemedWindow()
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onChange(of: showingText || showingScreenshot) { _, active in model.isShowingUtilitySheet = active }
+        .onChange(of: showingText || showingScreenshot || showingClearHistoryConfirmation) { _, active in model.isShowingUtilitySheet = active }
+        .alert("Clear Transfer History?", isPresented: $showingClearHistoryConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear History", role: .destructive) { model.clearHistory() }
+        } message: {
+            Text("This removes the transfer list from this Mac. Your files stay in place.")
+        }
         .sheet(isPresented: $showingText) {
             TextSharingView { text, isLink in
                 try model.stageSharedContent(ExplicitShareContent.data(text, isLink: isLink), name: isLink ? "Shared link.txt" : "Shared text.txt")
@@ -990,6 +997,7 @@ struct MenuView: View {
             ScreenshotSharingView { data in try model.stageSharedContent(data, name: "Screenshot.png") }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDragging) { providers in
+            guard !model.sending, !model.usb.busy, !model.isShowingUtilitySheet else { return false }
             let group = DispatchGroup()
             var loadedURLs: [URL] = []
             let lock = NSLock()
@@ -1581,7 +1589,7 @@ struct MenuView: View {
                 Text("Recent transfers").font(.system(size: 14, weight: .medium))
                 Spacer()
                 if !model.history.isEmpty {
-                    Button("Clear", role: .destructive) { model.clearHistory() }
+                    Button("Clear", role: .destructive) { showingClearHistoryConfirmation = true }
                         .buttonStyle(.nearbyCompactDestructive)
                 }
             }

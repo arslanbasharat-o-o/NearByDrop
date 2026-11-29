@@ -5,6 +5,7 @@
 - Drop Finder files onto the menu bar icon to prepare a wireless transfer; choosing a receiver is still required. Thanks to @ay-b for the suggestion in #24.
 - Open Connection Doctor in a resizable window with scrolling content, persistent actions and Escape to close.
 - Keep screenshot Cancel available during preparation and discard results after cancellation.
+- Confirm clearing transfer history with an explicit Cancel option; transferred files remain untouched.
 - Add Cancel for update checks and downloads; verification and installation finish without interruption.
 - Keep automatic update checks and downloads enabled, including upgrades from previously disabled preferences. Background updates install and restart when wireless and USB transfers are idle.
 - Add Forest Trail, Lavender Sky and Ember Glow with tested text and button contrast.
