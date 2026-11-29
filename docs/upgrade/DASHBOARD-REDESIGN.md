@@ -1,5 +1,7 @@
 # Unified diagnostics dashboard
 
+> Historical upgrade record (November 2026). Current public release: [2.6.0, build 27](../releases/2.6.0.md); [README](../../README.md) describes the supported download and current behavior. Candidate-only gates and observations below describe their recorded build.
+
 November 22, 2026. Deployed to https://nearbydrop.runs-at.dev/.
 
 The site now has one dashboard implementation, shared by the root URL and existing operations.php bookmarks. Authentication, CSRF protection, private configuration, collection endpoints and stored event schemas are preserved.

@@ -1,5 +1,7 @@
 # Positioning, launch material and a 30-day experiment
 
+> Historical upgrade record (November 2026). Current public release: [2.6.0, build 27](../releases/2.6.0.md); [README](../../README.md) describes the supported download and current behavior. Candidate-only gates and observations below describe their recorded build.
+
 Status: drafts only. Nothing posted, emailed, deployed or published. Research checked November 22, 2026 against primary sources below; capabilities can change.
 
 ## Positioning

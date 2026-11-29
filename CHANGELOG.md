@@ -1,5 +1,13 @@
 # Unreleased
 
+## Website and operations
+
+- Refresh the README, six-theme showcase, search/social titles and current-release guide links.
+- Keep supported JSON-LD and add checks against obsolete download URLs and misleading trust claims.
+- Clarify diagnostics counts and filter scopes, show activity chronologically, and collapse raw historical events.
+- Add date shortcuts and explain the finalized-job success-rate denominator without changing collection or retention.
+- Cancel superseded pull-request CI revisions while preserving main and release builds.
+
 # 2.6.0 (27)
 
 - Drop Finder files onto the menu bar icon to prepare a wireless transfer; choosing a receiver is still required. Thanks to @ay-b for the suggestion in #24.

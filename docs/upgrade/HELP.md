@@ -1,5 +1,7 @@
 # Upgrade candidate help
 
+> Historical upgrade record (November 2026). Current public release: [2.6.0, build 27](../releases/2.6.0.md); [README](../../README.md) describes the supported download and current behavior. Candidate-only gates and observations below describe their recorded build.
+
 ## A device is missing
 
 Open **Fix Connection** or **More → Connection Doctor**. The Doctor checks the Mac's current network path, receiving state and discovered-recipient count. It cannot inspect the phone's settings or prove a router permits peer connections. Open Quick Share on the phone, enable visibility there, and confirm both devices have a reachable local network. A usable internet connection alone is not proof of device reachability.

@@ -1,5 +1,7 @@
 # Build 22: readable navigation and live operational diagnostics
 
+> Historical upgrade record (November 2026). Current public release: [2.6.0, build 27](../releases/2.6.0.md); [README](../../README.md) describes the supported download and current behavior. Candidate-only gates and observations below describe their recorded build.
+
 Historical build 22 record. Build 23 subsequently replaces the opt-in controls with owner-requested automatic reporting; see RC23-AUTOMATIC-DIAGNOSTICS.md.
 
 November 22, 2026, Asia/Karachi. The owner reported unreadable Vice Nights tabs and requested the diagnostics system be updated. This follow-up supersedes build 21's historical deployment/installation status.

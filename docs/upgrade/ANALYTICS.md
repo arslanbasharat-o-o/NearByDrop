@@ -2,9 +2,9 @@
 
 ## Reporting policy — build 23
 
-The owner explicitly requested automatic reporting with no in-app switches. `ExpandedDiagnosticsEnabled=true` is now the configured-build default. Reporting begins after onboarding/disclosure acknowledgment; previews and builds without a valid endpoint do not transmit reports. Historical `usageAnalyticsEnabled` and `operationalDiagnosticsConsentVersion` preferences no longer govern the current candidate. Settings and onboarding disclose the data and automatic policy without offering opt-out controls.
+The owner explicitly requested automatic reporting with no in-app switches. `ExpandedDiagnosticsEnabled=true` is now the configured-build default. Reporting begins after onboarding/disclosure acknowledgment; previews and builds without a valid endpoint do not transmit reports. Historical `usageAnalyticsEnabled` and `operationalDiagnosticsConsentVersion` preferences no longer govern the current public app. Settings and onboarding disclose the data and automatic policy without offering opt-out controls.
 
-The live server remains enabled following the backed-up deployment described in RC22-FOLLOWUP.md. Its private deployment gate can still stop ingestion operationally; it is not an app-user preference. No public app release or automatic update was published. Older public clients keep their existing behavior until updated.
+The live server remains enabled following the backed-up deployment described in RC22-FOLLOWUP.md. Its private deployment gate can still stop ingestion operationally; it is not an app-user preference. The reporting policy is now included in public 2.6.0 (build 27); 2.5.0 is retained as a rollback release. Older public clients keep their existing behavior until updated.
 
 ## Data contract
 

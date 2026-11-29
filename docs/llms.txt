@@ -21,7 +21,9 @@
 ## Verified facts
 
 - Current public release: Nearby Drop v2.6.0 (checked November 29, 2026).
-- Version 2.5 adds Vice Nights, Coastal Sunrise and Midnight Route themes, Connection Doctor, favorite-recipient hints, screenshot sharing with permission and preview, and USB current-folder filtering/sorting.
+- Version 2.6.0 adds menu bar file drops, a resizable Connection Doctor, screenshot/update cancellation and Forest Trail, Lavender Sky and Ember Glow. The original three custom themes and System/Light/Dark remain available.
+- Automatic checks and downloads stay on. Background update restarts wait for active transfers, staged selections, dialogs and sharing drafts; an explicit Update & Restart still waits for active transfers.
+- Current public versions send diagnostics automatically after the setup disclosure, including advertised device names for the basic activity stream. There is no in-app reporting switch. See the privacy policy for the full reporting contract.
 - Text and links are sent as UTF-8 .txt files. Favorites do not authenticate devices or bypass approval; every incoming transfer requires approval.
 - Supports macOS 14 or later on Apple silicon and Intel.
 - Free to download; the app and repository are proprietary except for components with separate third-party licenses.

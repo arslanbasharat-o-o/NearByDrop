@@ -1,5 +1,7 @@
 # Build 23 — automatic diagnostics
 
+> Historical upgrade record (November 2026). Current public release: [2.6.0, build 27](../releases/2.6.0.md); [README](../../README.md) describes the supported download and current behavior. Candidate-only gates and observations below describe their recorded build.
+
 November 22, 2026, Asia/Karachi. The owner explicitly requested diagnostic reporting by default with no user-facing off switch. This supersedes the opt-in policy in build 22; the public app release has not been published or updated.
 
 ## Implemented

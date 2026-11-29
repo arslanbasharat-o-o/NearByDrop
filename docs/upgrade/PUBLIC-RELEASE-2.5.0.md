@@ -1,5 +1,7 @@
 # Public release 2.5.0
 
+> Historical upgrade record (November 2026). Current public release: [2.6.0, build 27](../releases/2.6.0.md); [README](../../README.md) describes the supported download and current behavior. Candidate-only gates and observations below describe their recorded build.
+
 Verified November 23, 2026 (Asia/Karachi).
 
 Nearby Drop 2.5.0, build 26, is published as a stable release:

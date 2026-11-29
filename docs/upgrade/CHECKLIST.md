@@ -1,5 +1,7 @@
 # Master implementation checklist
 
+> Historical upgrade record (November 2026). Current public release: [2.6.0, build 27](../releases/2.6.0.md); [README](../../README.md) describes the supported download and current behavior. Candidate-only gates and observations below describe their recorded build.
+
 Scope: supplied MASTER-PROMPT.md. Branch: `codex/tropical-upgrade`. Public app publication requires separate authorization. The subsequent diagnostics deployment was requested by the owner; see RC22-FOLLOWUP.md.
 
 - [x] Recoverable baseline commit and code ownership/risk audit

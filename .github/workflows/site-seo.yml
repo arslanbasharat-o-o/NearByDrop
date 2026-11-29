@@ -30,6 +30,10 @@ permissions:
   actions: read
   contents: read
 
+concurrency:
+  group: site-seo-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   site-seo:
     runs-on: ubuntu-latest

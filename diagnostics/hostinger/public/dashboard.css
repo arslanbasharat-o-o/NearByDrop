@@ -6,3 +6,32 @@
 
 body:has(section:target) .sidebar nav a:first-child{background:transparent;color:#bdc3ce}
 body:has(#overview:target) .sidebar nav a[href="#overview"],body:has(#reliability:target) .sidebar nav a[href="#reliability"],body:has(#reports:target) .sidebar nav a[href="#reports"],body:has(#devices:target) .sidebar nav a[href="#devices"],body:has(#collector:target) .sidebar nav a[href="#collector"]{background:#2a222c;color:#f3c4d8}
+
+/* Keep activity, finalized jobs and raw deliveries visually distinct. */
+.page-header{padding-bottom:26px;border-bottom:1px solid var(--border)}
+.page-header p.muted{max-width:66ch;font-size:14px;line-height:1.65}
+button,.button{min-height:44px}
+.sidebar nav a{font-size:14px}.sidebar-bottom{font-size:12px}
+.filters{margin-bottom:12px}.filter-note{font-size:12px;line-height:1.65;margin-top:2px;max-width:100ch}
+.range-shortcuts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:32px;font-size:12px}
+.range-shortcuts>span{color:var(--muted);margin-right:5px}
+.range-shortcuts a{display:inline-flex;align-items:center;min-height:36px;padding:6px 12px;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface)}
+.range-shortcuts a:hover{background:var(--surface-2);text-decoration:none}
+.stat{min-width:0}.stat>span{font-size:13px}.stat strong{font-size:36px;margin-top:12px}.stat small{font-size:12px;line-height:1.6}
+.stat:first-child{background:linear-gradient(135deg,#29202c,var(--surface))}
+.section-heading p,.section-heading>span{font-size:12px;line-height:1.7;max-width:86ch}
+.section-note{font-size:12px;line-height:1.75;color:var(--muted);margin:14px 0 18px;max-width:105ch}
+.summary-callout{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:20px 22px;margin:18px 0;background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:8px}
+.summary-callout strong{font-size:14px;font-weight:600}.summary-callout p{color:var(--muted);font-size:12px;line-height:1.7;margin-top:5px;max-width:78ch}
+.reliability-summary{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--border);border-radius:10px;background:var(--surface);margin-bottom:20px;overflow:hidden}
+.reliability-summary>div{padding:24px}.reliability-summary>div+div{border-left:1px solid var(--border)}
+.reliability-summary span{font-size:13px;color:var(--muted)}.reliability-summary strong{display:block;font-size:40px;font-weight:600;line-height:1.25;letter-spacing:-1px;font-variant-numeric:tabular-nums;margin:10px 0}
+.reliability-summary p{font-size:12px;line-height:1.75;max-width:65ch;color:var(--muted)}
+.result-label{font-size:12px}.bar{font-size:12px;line-height:1.7;grid-template-columns:120px minmax(25px,1fr) 40px}h3{font-size:15px}
+.event-log{border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:20px 22px}
+.event-log>summary{display:flex;align-items:center;flex-wrap:wrap;gap:12px;color:var(--text);font-size:17px;list-style:none;min-height:36px}
+.event-log>summary::-webkit-details-marker{display:none}.event-log>summary::before{content:'+';color:var(--accent);font-size:22px;line-height:1}.event-log[open]>summary::before{content:'−'}
+.event-log>summary small{margin-left:auto;font-weight:400;font-size:12px}.event-log .table-wrap{margin-top:18px}
+.definitions{font-size:13px;line-height:1.75}table{font-size:13px}th{font-size:11px}.date{font-size:12px}td small{font-size:11px}.badge{font-size:11px;padding:4px 9px}
+@media(max-width:1100px){.bar{grid-template-columns:105px minmax(20px,1fr) 34px}.stat strong{font-size:32px}}
+@media(max-width:720px){.page-header{padding-bottom:20px}.page-header p.muted{font-size:13px}.summary-callout{align-items:flex-start;flex-direction:column;gap:14px;padding:18px}.range-shortcuts{margin-bottom:26px}.range-shortcuts a{min-height:40px}.stat small{font-size:11px}.reliability-summary{grid-template-columns:1fr}.reliability-summary>div{padding:20px}.reliability-summary>div+div{border-left:0;border-top:1px solid var(--border)}.reliability-summary strong{font-size:36px}.event-log{padding:16px}.event-log>summary small{margin-left:0;flex-basis:100%}.sidebar nav a{font-size:12px;min-height:36px}.sidebar-bottom{font-size:0}.sidebar-bottom a{font-size:12px}}

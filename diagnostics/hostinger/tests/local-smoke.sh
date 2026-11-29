@@ -207,6 +207,12 @@ columns=list(row)
 for n in range(55):
     item=row.copy();item['event_id']=f'page-record-{n:03}';item['mac_name']='<script>long device name</script>'
     db.execute('INSERT INTO diagnostic_events ('+','.join(columns)+') VALUES ('+','.join('?' for _ in columns)+')',[item[k] for k in columns])
+for days,count in [(2,1),(1,4)]:
+    import datetime
+    for n in range(count):
+        item=row.copy();item['event_id']=f'timeline-{days}-{n}';item['event_type']='app_opened'
+        item['occurred_at']=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=days)).strftime('%Y-%m-%d 12:00:00')
+        db.execute('INSERT INTO diagnostic_events ('+','.join(columns)+') VALUES ('+','.join('?' for _ in columns)+')',[item[k] for k in columns])
 item=row.copy();item['event_id']='dashboard-expired';item['occurred_at']='2000-01-01 00:00:00'
 db.execute('INSERT INTO diagnostic_events ('+','.join(columns)+') VALUES ('+','.join('?' for _ in columns)+')',[item[k] for k in columns])
 db.commit()
@@ -214,6 +220,19 @@ PY
 before="$(sqlite3 "$database" 'SELECT COUNT(*) FROM diagnostic_events;')"
 curl -fsS -H "Cookie: PHPSESSID=$auth_session" "$base_url/" -o "$tmp_dir/paged.html"
 grep -q '&lt;script&gt;' "$tmp_dir/paged.html"
+python3 - "$tmp_dir/paged.html" <<'PYDASHBOARD'
+import re,sys
+html=open(sys.argv[1]).read()
+match=re.search(r'<h3>App opens by day[^<]*</h3>(.*?)</article>',html,re.S)
+assert match, 'Missing activity timeline'
+dates=re.findall(r'<span>([0-9]{4}-[0-9]{2}-[0-9]{2})</span>',match[1])
+assert len(dates)==3 and dates==sorted(dates), 'Timeline must be chronological, not ranked by count'
+assert re.search(r'First launches</span><strong>1</strong>',html), 'First launches must count distinct reporting installations'
+assert '<details class="event-log" >' in html, 'Raw events should be collapsed by default'
+assert 'Each row is a historical message, not the current state of a transfer.' in html
+assert 'Transfer method applies only to detailed results and the event log.' in html
+PYDASHBOARD
+
 grep -q '>Next</a>' "$tmp_dir/paged.html"
 curl -fsS -H "Cookie: PHPSESSID=$auth_session" "$base_url/?page=2" -o "$tmp_dir/page-two.html"
 python3 - "$tmp_dir/page-two.html" <<'PY'

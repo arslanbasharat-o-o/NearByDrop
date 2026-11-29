@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Quick Share Between Mac and Windows | Nearby Drop</title>
-  <meta name="description" content="Set up Quick Share between Nearby Drop for Mac and Windows. See current Windows requirements, setup, one-PC test results, and v2.3.4 limits.">
+  <meta name="description" content="Set up Quick Share between Mac and Windows with Nearby Drop. Check Windows requirements, both transfer directions and the limits of one-PC testing.">
   <meta name="author" content="Arslan Basharat">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
     <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -35,7 +35,7 @@
     "description": "Setup and test notes for sending files both ways between Nearby Drop on macOS and a compatible Windows Quick Share PC.",
     "author": {"@type": "Person", "name": "Arslan Basharat"},
     "datePublished": "2026-10-23",
-    "dateModified": "2026-10-24",
+    "dateModified": "2026-11-29",
     "mainEntityOfPage": "https://arslanbasharat-o-o.github.io/NearByDrop/blog/quick-share-mac-windows.html"
   }
   </script>
@@ -83,7 +83,7 @@
 <main id="main" class="relative z-10 mx-auto max-w-4xl px-5 py-14 sm:px-8 sm:py-20">
     <p class="mb-5 font-mono text-xs uppercase tracking-widest text-accent">MAC ↔ WINDOWS · QUICK SHARE GUIDE</p>
     <h1 class="mb-6 font-display text-3xl font-bold uppercase leading-tight tracking-tight text-white sm:text-5xl">Quick Share Between Mac and Windows</h1>
-    <p class="mb-6 font-mono text-xs text-neutral-400">BY ARSLAN BASHARAT · UPDATED <time datetime="2026-10-24">OCTOBER 24, 2026</time></p>
+    <p class="mb-6 font-mono text-xs text-neutral-400">BY ARSLAN BASHARAT · UPDATED <time datetime="2026-11-29">NOVEMBER 29, 2026</time></p>
     <p class="mb-10 text-base leading-relaxed text-neutral-300 sm:text-lg">Nearby Drop is a macOS menu bar app that can send and receive files with compatible Windows Quick Share devices. It adds a Mac endpoint to a local Quick Share workflow; the Windows PC uses its own compatible Quick Share client.</p>
 
     <section class="mb-8 border border-theme-border bg-theme-surface p-6 sm:p-8" aria-labelledby="windows-requirements">
@@ -116,7 +116,7 @@
     <section class="mb-8 border border-theme-border bg-theme-black p-6 sm:p-8">
       <h2 class="mb-4 font-display text-xl font-bold uppercase text-white sm:text-2xl">What has been tested</h2>
       <p class="mb-4 text-sm leading-relaxed text-neutral-300">Both directions passed in a final Debug test build with one Windows PC. For Windows-to-Mac, the received 65,678-byte test file matched its expected SHA-256 and Nearby Drop showed Transfer Complete. For Mac-to-Windows, the user confirmed arrival and the Mac showed Sent; the Windows file hash was not independently checked.</p>
-      <p class="text-sm leading-relaxed text-neutral-400">The protocol changes first shipped in v2.3.1. The current v2.3.4 packaged app has not been separately device-tested for this Windows flow. This verifies one Windows device and one test setup; it does not establish compatibility with every Windows PC, Quick Share version, or network. Nearby Drop runs on macOS only and is not a Windows app.</p>
+      <p class="text-sm leading-relaxed text-neutral-400">The protocol changes first shipped in v2.3.1. The current v2.6.0 packaged app has not been separately device-tested for this Windows flow. This verifies one Windows device and one test setup; it does not establish compatibility with every Windows PC, Quick Share version, or network. Nearby Drop runs on macOS only and is not a Windows app.</p>
     </section>
 
     <section class="mb-10 border border-theme-border bg-theme-surface p-6 sm:p-8">

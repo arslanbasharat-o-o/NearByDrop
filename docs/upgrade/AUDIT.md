@@ -1,5 +1,7 @@
 # Upgrade audit — November 22, 2026
 
+> Historical upgrade record (November 2026). Current public release: [2.6.0, build 27](../releases/2.6.0.md); [README](../../README.md) describes the supported download and current behavior. Candidate-only gates and observations below describe their recorded build.
+
 Baseline: `e413fc6` on `codex/tropical-upgrade`; this captures the previous private theme work and supplied brief. Public installation remains v2.4.0. No remote writes or publication are authorized.
 
 ## Existing behavior and ownership

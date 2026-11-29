@@ -5,6 +5,7 @@ from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
+import json
 import sys
 import xml.etree.ElementTree as ET
 
@@ -28,6 +29,9 @@ class PageMetadata(HTMLParser):
         self.ids = set()
         self.stylesheets = []
         self.capture = None
+        self.structured_data = []
+        self.social_titles = {}
+        self.jsonld_parts = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -46,6 +50,11 @@ class PageMetadata(HTMLParser):
                 self.description = attrs.get("content", "").strip()
             elif name == "robots":
                 self.robots = attrs.get("content", "").lower()
+            key = attrs.get("property", name)
+            if key in ("og:title", "twitter:title"):
+                self.social_titles[key] = attrs.get("content", "").strip()
+        elif tag == "script" and attrs.get("type") == "application/ld+json":
+            self.jsonld_parts = []
         elif tag == "link":
             rel = attrs.get("rel", "").lower().split()
             href = attrs.get("href", "").strip()
@@ -57,10 +66,15 @@ class PageMetadata(HTMLParser):
             self.links.append(attrs["href"])
 
     def handle_endtag(self, tag):
+        if tag == "script" and self.jsonld_parts is not None:
+            self.structured_data.append("".join(self.jsonld_parts))
+            self.jsonld_parts = None
         if (tag == "title" and self.capture == "title") or (tag == "h1" and self.capture == "h1"):
             self.capture = None
 
     def handle_data(self, data):
+        if self.jsonld_parts is not None:
+            self.jsonld_parts.append(data)
         if self.capture == "title":
             self.title.append(data.strip())
         elif self.capture == "h1" and self.h1s:
@@ -82,7 +96,45 @@ def local_page_path(url_path):
     return target if target == docs or docs in target.parents else None
 
 
+def structured_data_errors(blocks):
+    errors = []
+
+    def inspect(node):
+        if isinstance(node, list):
+            for child in node:
+                inspect(child)
+        elif isinstance(node, dict):
+            kinds = node.get("@type", [])
+            if isinstance(kinds, str):
+                kinds = [kinds]
+            if not isinstance(kinds, list):
+                errors.append("JSON-LD @type must be a string or array")
+                kinds = []
+            if any(kind in ("FAQPage", "HowTo") for kind in kinds):
+                errors.append("unsupported FAQ/HowTo rich-result markup on the product site")
+            for child in node.values():
+                inspect(child)
+
+    for block in blocks:
+        try:
+            payload = json.loads(block)
+            if not isinstance(payload, (dict, list)):
+                errors.append("JSON-LD must contain an object or array")
+            else:
+                inspect(payload)
+        except json.JSONDecodeError:
+            errors.append("invalid JSON-LD syntax")
+    return errors
+
+
 def main():
+    schema_sample = PageMetadata()
+    schema_sample.feed('<script type="application/ld+json">{"@type":"SoftwareApplication"}</script>')
+    assert not structured_data_errors(schema_sample.structured_data)
+    assert structured_data_errors(['{"@type":'])
+    assert structured_data_errors(['{"@graph":[{"@type":"HowTo"}]}'])
+    assert structured_data_errors(['{"@type":42}'])
+    assert not structured_data_errors(['{"@type":"BlogPosting","author":{"@type":"Person"}}'])
     if local_page_path(SITE_PATH) != (ROOT / "docs/index.html").resolve() or local_page_path(SITE_PATH + "../../README.md") is not None:
         return fail("site path resolution self-check failed")
 
@@ -120,6 +172,7 @@ def main():
         errors.append(f"cannot read {TEXT_SITEMAP}: {exc}")
 
     titles, descriptions, headings = set(), set(), set()
+    current_version = json.loads((ROOT / "scripts/release-version.json").read_text())["version"]
     for page_url in urls:
         page_path = local_page_path(urlsplit(page_url).path)
         if page_path is None or not page_path.is_file():
@@ -147,6 +200,12 @@ def main():
         title = " ".join(" ".join(page.title).split())
         h1s = [" ".join(" ".join(h1).split()) for h1 in page.h1s]
         relative_path = page_path.relative_to(ROOT)
+        for error in structured_data_errors(page.structured_data):
+            errors.append(f"{error}: {relative_path}")
+        if page_path == ROOT / "docs/index.html":
+            for key in ("og:title", "twitter:title"):
+                if page.social_titles.get(key) != title:
+                    errors.append(f"homepage {key} must agree with its search title")
         if not title:
             errors.append(f"missing title: {relative_path}")
         elif title in titles:
@@ -170,6 +229,10 @@ def main():
 
         for href in page.links:
             target = urlsplit(urljoin(page_url, href))
+            if (target.netloc == "github.com"
+                and target.path.startswith("/arslanbasharat-o-o/NearByDrop/releases/download/")
+                and not target.path.startswith(f"/arslanbasharat-o-o/NearByDrop/releases/download/v{current_version}/")):
+                errors.append(f"stale release download in {relative_path}: {href}")
             if target.netloc != "arslanbasharat-o-o.github.io":
                 continue
             if not target.path.startswith(SITE_PATH):

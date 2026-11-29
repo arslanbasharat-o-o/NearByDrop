@@ -1,5 +1,7 @@
 # Release engineering and explicit gates
 
+> Historical upgrade record (November 2026). Current public release: [2.6.0, build 27](../releases/2.6.0.md); [README](../../README.md) describes the supported download and current behavior. Candidate-only gates and observations below describe their recorded build.
+
 ## Candidate vs public release
 
 The installed local candidate is 2.5.0/build 23. Both `--release-candidate` and `--diagnostics-candidate` stage build 23, refuse production Sparkle secrets and generate no public appcast. The source reporting capability is enabled by default; reporting is automatic after the setup disclosure. Neither packaging mode publishes anything. Older installed bundles were backed up before replacement.

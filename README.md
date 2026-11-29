@@ -2,91 +2,93 @@
 
 <div align="center">
   <img src="docs/assets/icon.png" alt="Nearby Drop app icon" width="88" />
-  <p><strong>Quick Share between your Mac and Android.</strong><br />Wi-Fi, QR, or USB. Compatible Windows clients are supported too.</p>
+  <p><strong>Quick Share and Android file transfer for Mac.</strong><br />Send over your local network, pair with a QR code, or browse your phone over USB.</p>
   <p>
     <a href="https://github.com/arslanbasharat-o-o/NearByDrop/releases/latest"><strong>Download for Mac</strong></a> ·
     <a href="https://arslanbasharat-o-o.github.io/NearByDrop/">Website & setup</a> ·
-    <a href="https://github.com/arslanbasharat-o-o/NearByDrop/releases">Release notes</a>
+    <a href="https://github.com/arslanbasharat-o-o/NearByDrop/releases/tag/v2.6.0">2.6 release notes</a> ·
+    <a href="https://github.com/arslanbasharat-o-o/NearByDrop/issues">Get help</a>
   </p>
   <p>
     <img alt="macOS 14 or newer" src="https://img.shields.io/badge/macOS-14%2B-black" />
     <img alt="Apple silicon and Intel" src="https://img.shields.io/badge/Mac-Apple%20silicon%20%2B%20Intel-blue" />
-    <img alt="Proprietary license" src="https://img.shields.io/badge/license-proprietary-red" />
+    <img alt="Free download, proprietary license" src="https://img.shields.io/badge/free%20download-proprietary-red" />
   </p>
 </div>
 
-## New in 2.6
-
-- Drop files onto the menu bar icon, then choose a receiver.
-- Resize Connection Doctor; its actions stay visible while details scroll.
-- Cancel screenshot preparation or update checks and downloads.
-- Try Forest Trail, Lavender Sky and Ember Glow in Appearance.
-- Automatic updates stay on and restart the app after transfers and unfinished sharing tasks finish.
-
-[2.6 release notes](https://github.com/arslanbasharat-o-o/NearByDrop/releases/tag/v2.6.0)
-
-
-## Original themes
-
-**Three original themes. More ways to share.**
-
-<table>
-  <tr>
-    <td width="33%" align="center"><strong>Vice Nights</strong><br />Sunset pink &amp; ocean cyan<br /><img src="docs/assets/screenshots/vice-nights.jpg" alt="Vice Nights theme with original sunset and palm artwork" width="250" /></td>
-    <td width="33%" align="center"><strong>Coastal Sunrise</strong><br />Warm cream &amp; tropical teal<br /><img src="docs/assets/screenshots/coastal-sunrise.jpg" alt="Coastal Sunrise light theme with teal controls" width="250" /></td>
-    <td width="33%" align="center"><strong>Midnight Route</strong><br />Deep navy &amp; clear cyan<br /><img src="docs/assets/screenshots/midnight-route.jpg" alt="Midnight Route dark theme with cyan controls" width="250" /></td>
-  </tr>
-</table>
-
-App previews use sample files and device names. System, Light and Dark remain available.
-
-- **Connection Doctor:** local connection checks, with QR and USB next steps.
-- **Text, links and screenshots:** prepare a UTF-8 text file or preview an image before choosing a receiver.
-- **Favorite receivers:** quicker selection, with incoming approval still required.
-- **USB tools:** filter and sort the current folder, clearer breadcrumbs and connection recovery.
-
-[Explore the new themes and features](https://arslanbasharat-o-o.github.io/NearByDrop/#new-in-25) · [2.5 release notes](https://github.com/arslanbasharat-o-o/NearByDrop/releases/tag/v2.5.0)
-
-
-Nearby Drop is an independent macOS menu bar app. It is not affiliated with Google or Apple.
-
+Nearby Drop is an independent macOS menu bar app by Arslan Basharat. It works with compatible Android and Windows Quick Share clients and includes an Android USB MTP browser. It is separate from [NearDrop by grishka](https://github.com/grishka/NearDrop) and is not affiliated with Google or Apple.
 
 ## Install
 
-Download the [latest DMG](https://github.com/arslanbasharat-o-o/NearByDrop/releases/latest), drag Nearby Drop to **Applications**, then open it. Requires **macOS 14 or newer**.
+1. Download the [latest release](https://github.com/arslanbasharat-o-o/NearByDrop/releases/latest) and open its DMG.
+2. Drag **Nearby Drop** to **Applications**, then open it.
+3. Complete setup and choose **Send**, **Receive**, or **USB** from the menu bar icon.
 
-The app is ad hoc signed, not notarized. If macOS blocks it, open it once and approve it in **System Settings → Privacy & Security**. Keep Gatekeeper enabled.
+Requires **macOS 14 or newer**, on Apple silicon or Intel. The current release is **2.6.0 (27)**. Downloads include a universal app and SHA-256 checksums.
 
-## Send files
+The app is ad hoc signed and is **not Developer ID notarized**. If macOS blocks it, open it once and review **System Settings → Privacy & Security**. Keep Gatekeeper enabled.
 
-- **Android → Mac:** Put both devices on reachable Wi-Fi. Leave Nearby Drop on **Receive**, then select this Mac in Quick Share and accept the transfer. Scan a QR code if discovery fails.
-- **Mac → Android:** In **Send**, choose files and select the Android device. Accept on the phone.
-- **USB:** Unlock the phone, choose **File transfer**, connect a data cable, then use the **USB** tab.
+## Choose your transfer
 
-Nearby Drop also supports Finder sharing, transfer history, and signed in-app updates. Windows Quick Share was tested with one PC; see the [device verification record](docs/DEVICE-VERIFICATION.md).
+| What you want to do | Where to start |
+| --- | --- |
+| Android → Mac | Leave Nearby Drop on **Receive**, share files with Quick Share on Android, choose this Mac, then approve the incoming transfer. |
+| Mac → Android | Drop files onto the menu bar icon, or choose them in **Send**. Select a receiver and accept on the phone. |
+| Pair with a QR code | Use the QR controls for the supported direction. Pairing still needs a reachable network and incoming approval. |
+| Browse Android storage | Connect a data cable, unlock the phone, choose **File transfer**, then open **USB**. |
+| Share from Finder | Use the Finder Share Extension, or drag the selection onto the menu bar icon. |
+| Use Windows Quick Share | Follow the [Mac and Windows guide](https://arslanbasharat-o-o.github.io/NearByDrop/blog/quick-share-mac-windows.html). Testing covers one Windows PC; compatibility varies. |
+
+Wireless devices must be reachable on the local network. Guest-network isolation, firewalls, permissions and client differences can affect discovery. [Setup, FAQs and troubleshooting](https://arslanbasharat-o-o.github.io/NearByDrop/#faq) explain the next steps.
+
+## New in 2.6
+
+- **Drop and choose.** Menu bar file drops prepare your selection before you choose a receiver.
+- **A roomier Connection Doctor.** Resize its window; details scroll while QR, USB and Done stay visible.
+- **A way to back out.** Cancel screenshot preparation or update checks/downloads. Clearing history asks for confirmation.
+- **Updates that wait for your work.** Automatic checks and downloads stay on. Scheduled restarts wait for transfers, staged files and sharing drafts. Explicit **Update & Restart** still waits for active transfers.
+- **Three more themes.** Forest Trail, Lavender Sky and Ember Glow join the original three custom appearances.
+
+[Full release notes and verification](docs/releases/2.6.0.md) · [Explore the website](https://arslanbasharat-o-o.github.io/NearByDrop/#new-in-26)
+
+## Six custom themes. Your Mac, your choice.
+
+<table>
+  <tr>
+    <td width="33%" align="center"><strong>Forest Trail</strong><br />Deep green &amp; soft moss<br /><img src="docs/assets/screenshots/forest-trail.jpg" alt="Nearby Drop in the Forest Trail theme" width="250" /></td>
+    <td width="33%" align="center"><strong>Lavender Sky</strong><br />Pale lilac &amp; violet<br /><img src="docs/assets/screenshots/lavender-sky.jpg" alt="Nearby Drop in the Lavender Sky theme" width="250" /></td>
+    <td width="33%" align="center"><strong>Ember Glow</strong><br />Warm charcoal &amp; amber<br /><img src="docs/assets/screenshots/ember-glow.jpg" alt="Nearby Drop in the Ember Glow theme" width="250" /></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Vice Nights</strong><br />Sunset pink &amp; ocean cyan<br /><img src="docs/assets/screenshots/vice-nights.jpg" alt="Vice Nights theme with sunset and palm artwork" width="250" /></td>
+    <td align="center"><strong>Coastal Sunrise</strong><br />Warm cream &amp; tropical teal<br /><img src="docs/assets/screenshots/coastal-sunrise.jpg" alt="Coastal Sunrise light theme with teal controls" width="250" /></td>
+    <td align="center"><strong>Midnight Route</strong><br />Deep navy &amp; clear cyan<br /><img src="docs/assets/screenshots/midnight-route.jpg" alt="Midnight Route dark theme with cyan controls" width="250" /></td>
+  </tr>
+</table>
+
+System, Light and Dark remain available. Previews use sample files and device names; the original three theme screenshots show version 2.5.
 
 ## Details and limits
 
-Text and links arrive as clearly labeled UTF-8 .txt files. Native Quick Share text/link payload interoperability is not claimed. Screenshot capture needs explicit user action, macOS permission and review. Favorites are local name/type hints, not authenticated identities.
-
-Wireless selections remain limited to 128 files; large-batch execution is disabled. See [candidate help](docs/upgrade/HELP.md), [diagnostics details](docs/upgrade/ANALYTICS.md) and [batch limits](docs/upgrade/EXPERIMENTAL-BATCHES.md).
-
-Nearby Drop is independent and is not affiliated with Google, Apple or Rockstar Games.
+- Text and links arrive as UTF-8 `.txt` files. Native Quick Share text/link payload interoperability is not claimed.
+- Screenshots need an explicit action, macOS permission and a preview before sharing.
+- Favorite receivers are local name/type hints. They do not authenticate a device or bypass incoming approval.
+- Wireless selections are limited to **128 files per transfer**; large-batch execution is disabled.
+- Every incoming transfer requires approval, including QR-paired transfers.
+- Physical testing covers specific devices and networks. Read the [device verification record](https://arslanbasharat-o-o.github.io/NearByDrop/device-verification.html) for the tested scope and release-build limitations.
 
 ## Privacy
 
-Wireless transfers go directly over your local network; Nearby Drop does not relay files through its own cloud service. Every incoming transfer requires your approval, including QR-paired devices. Version 2.5 sends diagnostic reports automatically after setup and offers no in-app off switch. Older public versions may still have reporting controls. They include first launch and app opens (hour-rounded), a random installation ID, app and macOS versions, Mac hardware model, your Mac's advertised name, and the other device's advertised name and broad type after a successful wireless transfer. They never include file names, file contents, or device IDs. See the [privacy policy](https://arslanbasharat-o-o.github.io/NearByDrop/legal/privacy.html).
+Wireless transfers connect directly over the local network; Nearby Drop does not relay files through its own cloud service. USB MTP uses the cable. Transfer history stays on your Mac and can be cleared without deleting your files.
 
-## Help
+Current public builds send diagnostics automatically after the setup disclosure, with no in-app reporting switch. Basic activity reports include a random installation ID, app/macOS versions, Mac hardware model, the Mac's advertised name and the other device's advertised name/type after a successful wireless transfer. Device names may identify people. Operational reports add outcomes, error categories and bucketed timing/size/count information. Reports exclude filenames, paths and file contents. See the [privacy policy](https://arslanbasharat-o-o.github.io/NearByDrop/legal/privacy.html) for fields, retention and update checks.
 
-[Setup and FAQs](https://arslanbasharat-o-o.github.io/NearByDrop/) ·
-[Report a bug](https://github.com/arslanbasharat-o-o/NearByDrop/issues) ·
-[Security policy](SECURITY.md)
+## Help and project resources
 
-When reporting a bug, include the app and macOS versions, Mac type, phone model, and connection method. Do not post personal files, credentials, or active pairing codes.
+[Setup guide](https://arslanbasharat-o-o.github.io/NearByDrop/blog/how-to-transfer-files-mac-android.html) · [Connection FAQs](https://arslanbasharat-o-o.github.io/NearByDrop/#faq) · [Report a bug](https://github.com/arslanbasharat-o-o/NearByDrop/issues) · [Security policy](SECURITY.md)
 
-## Project
+For a bug report, include the app and macOS versions, Mac type, phone model, connection method and what happened. Never post personal files, credentials or active pairing codes. Report vulnerabilities through the [security policy](SECURITY.md).
 
-[Contributing](CONTRIBUTING.md) · [Protocol notes](PROTOCOL.md) · [License](LICENSE) · [Third-party notices](Vendor/USB/README.md)
+[Contributing](CONTRIBUTING.md) · [Protocol notes](PROTOCOL.md) · [Changelog](CHANGELOG.md) · [License](LICENSE) · [Third-party notices](Vendor/USB/README.md)
 
 Nearby Drop is proprietary software, free to download. Quick Share is a Google trademark.
