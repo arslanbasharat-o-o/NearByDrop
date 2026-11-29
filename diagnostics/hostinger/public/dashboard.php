@@ -82,7 +82,7 @@ $activityDaily=array_reverse(array_column($daily,'total','day'),true);
 $hasReports=count($installations)>0||$opTotal>0;
 
 ?>
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Nearby Drop Diagnostics</title><link rel="stylesheet" href="/dashboard.css?v=20261129"></head><body>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Nearby Drop Diagnostics</title><link rel="stylesheet" href="/dashboard.css?v=<?=filemtime(__DIR__.'/dashboard.css')?>"></head><body>
 <a class="skip" href="#overview">Skip to reports</a>
 <aside class="sidebar"><a class="brand" href="/">Nearby Drop<span>Diagnostics</span></a><nav aria-label="Sections"><a href="#overview">Overview</a><a href="#reliability">Transfers</a><a href="#reports">Event log</a><a href="#devices">Devices &amp; history</a><a href="#collector">Collection health</a></nav><div class="sidebar-bottom"><span class="status-dot"></span> Private dashboard<br><a href="/?logout=1">Sign out ↗</a></div></aside>
 <main class="workspace"><header class="page-header"><div><p class="eyebrow">NEARBY DROP / REPORTS</p><h1>App health &amp; activity</h1><p class="muted">Understand adoption, spot failed transfers, and check report delivery.</p></div><a class="button subtle" href="/?<?=nd_h(http_build_query($_GET))?>">Refresh reports ↻</a></header>
