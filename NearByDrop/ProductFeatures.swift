@@ -24,13 +24,36 @@ final class ConnectionPathEvidence: ObservableObject {
     deinit { monitor.cancel() }
 }
 
+final class ConnectionDoctorWindowController: NSWindowController {
+    init(model: TransferModel) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 560),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "Connection Doctor"
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 440, height: 360)
+        super.init(window: window)
+        window.contentView = NSHostingView(rootView: ConnectionDoctorView(model: model, onClose: { [weak self] in self?.close() }))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show() {
+        window?.positionOnInteractionScreen()
+        showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+}
+
 struct ConnectionDoctorView: View {
     @ObservedObject var model: TransferModel
+    var onClose: (() -> Void)? = nil
     @ObservedObject private var theme = ThemeManager.shared
     @StateObject private var path = ConnectionPathEvidence()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        VStack(spacing: 0) {
         ScrollView {
         VStack(alignment: .leading, spacing: 14) {
             Label("Connection Doctor", systemImage: "stethoscope").font(NearbyTypography.pageTitle)
@@ -51,18 +74,25 @@ struct ConnectionDoctorView: View {
                 }
                 Button("Search Again") { model.stopSendingDiscovery(); model.startSendingDiscovery() }.buttonStyle(.nearbySecondary)
             }
-            HStack {
-                Button("Use QR") { dismiss(); model.tab = .receive; model.scanning = true }.buttonStyle(.nearbySecondary)
-                Button("Use USB") { dismiss(); model.tab = .usb }.buttonStyle(.nearbySecondary)
-                Spacer()
-                Button("Done") { dismiss() }.buttonStyle(.nearbyPrimary).keyboardShortcut(.defaultAction)
-            }
             Text("QR pairing still needs its supported network connection. USB needs an unlocked phone in File transfer mode.")
                 .font(NearbyTypography.supporting).foregroundStyle(theme.secondaryText)
-        }.padding(22)
-        }.frame(width: 540, height: 560).nearbyThemedWindow()
+        }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        Divider()
+        HStack {
+            Button("Use QR") { close(); model.tab = .receive; model.scanning = true; NotificationCenter.default.post(name: .didFinishChoosingFiles, object: nil) }.buttonStyle(.nearbySecondary)
+            Button("Use USB") { close(); model.tab = .usb; NotificationCenter.default.post(name: .didFinishChoosingFiles, object: nil) }.buttonStyle(.nearbySecondary)
+            Spacer()
+            Button("Done", action: close).buttonStyle(.nearbyPrimary).keyboardShortcut(.defaultAction)
+        }.padding(16)
+        }.frame(minWidth: 440, minHeight: 360).nearbyThemedWindow()
+        .onExitCommand(perform: close)
         .onAppear { model.startSendingDiscovery(); UsageAnalytics.recordOperational(.troubleshootingUsed) }
         .onDisappear { if model.tab != .send && !model.showingQR { model.stopSendingDiscovery() } }
+    }
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
     }
 }
 
@@ -106,6 +136,7 @@ struct ScreenshotSharingView: View {
     @State private var image: NSImage?
     @State private var png: Data?
     @State private var busy = false
+    @State private var preparation: Task<Void, Never>?
     @State private var error: String?
 
     var body: some View {
@@ -135,7 +166,8 @@ struct ScreenshotSharingView: View {
             if busy { ProgressView("Preparing screenshot…") }
             if let error { Text(error).foregroundStyle(theme.errorColor).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                Button("Cancel") { dismiss() }.buttonStyle(.nearbySecondary).disabled(busy)
+                Button("Cancel", role: .cancel) { preparation?.cancel(); dismiss() }
+                    .buttonStyle(.nearbySecondary).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Choose Receiver") {
                     guard let png else { return }
@@ -143,26 +175,30 @@ struct ScreenshotSharingView: View {
                 }.buttonStyle(.nearbyPrimary).disabled(png == nil || busy)
             }
         }.padding(22).frame(width: 540).nearbyThemedWindow()
+        .onDisappear { preparation?.cancel() }
     }
 
     private func loadDisplays() {
         busy = true; error = nil
-        Task { @MainActor in
+        preparation = Task { @MainActor in
             defer { busy = false }
             do {
-                displays = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true).displays
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                try Task.checkCancellation()
+                displays = content.displays
                 selectedDisplay = displays.first?.displayID ?? 0
                 if displays.isEmpty { error = "No capturable displays were returned. You can choose an existing screenshot instead." }
-            } catch { self.error = "Screen capture access is unavailable. Review Screen & System Audio Recording in System Settings, or choose an existing image." }
+            } catch { if !Task.isCancelled { self.error = "Screen capture access is unavailable. Review Screen & System Audio Recording in System Settings, or choose an existing image." } }
         }
     }
     private func capture() {
         guard let display = displays.first(where: { $0.displayID == selectedDisplay }) else { return }
         busy = true; error = nil
-        Task { @MainActor in
+        preparation = Task { @MainActor in
             defer { busy = false }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                try Task.checkCancellation()
                 let excluded = content.applications.filter { $0.bundleIdentifier == Bundle.main.bundleIdentifier }
                 let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
                 let configuration = SCStreamConfiguration()
@@ -171,11 +207,12 @@ struct ScreenshotSharingView: View {
                 configuration.height = max(1, Int(Double(display.height) * scale))
                 configuration.showsCursor = false
                 let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+                try Task.checkCancellation()
                 let rep = NSBitmapImageRep(cgImage: cgImage)
                 guard let data = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileReadCorruptFile) }
                 guard data.count <= 50 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
                 image = NSImage(cgImage: cgImage, size: .zero); png = data
-            } catch { self.error = "Could not capture this display. Try choosing an existing screenshot." }
+            } catch { if !Task.isCancelled { self.error = "Could not capture this display. Try choosing an existing screenshot." } }
         }
     }
     private func chooseImage() {

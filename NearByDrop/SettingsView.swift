@@ -462,7 +462,7 @@ struct SettingsView: View {
 
     private func appearanceThemeCard(_ option: AppTheme) -> some View {
         let isSelected = theme.resolvedTheme == option
-        let isDark = option == .dark || option == .viceNights || option == .midnightRoute
+        let isDark = option.colorScheme == .dark
         let surface = isDark ? Color(red: 0.15, green: 0.16, blue: 0.19) : Color.white
         let secondarySurface = isDark ? Color(red: 0.22, green: 0.23, blue: 0.27) : Color(red: 0.94, green: 0.94, blue: 0.97)
         return Button {
@@ -547,17 +547,11 @@ struct SettingsView: View {
                 settingsDivider
 
                 settingsRow(
-                    title: "Check for updates automatically",
-                    subtitle: "Check in the background. You approve updates before installation."
+                    title: "Automatic updates are always on",
+                    subtitle: "Checks and downloads run in the background. Updates restart the app when transfers are idle."
                 ) {
-                    Toggle("Check for updates automatically", isOn: Binding(
-                        get: { updater.automaticallyChecksForUpdates },
-                        set: { updater.setAutomaticallyChecksForUpdates($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(theme.presentationAccent)
-                    .accessibilityLabel("Check for updates automatically")
+                    Label("On", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(theme.successColor)
                 }
             }
             .nearbyCardSurface(cornerRadius: 11)

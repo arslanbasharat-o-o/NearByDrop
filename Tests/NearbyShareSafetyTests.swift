@@ -1379,6 +1379,43 @@ private final class IndexedInboundConnection: InboundNearbyConnection {
 
 
 final class AppUpdaterTests: XCTestCase {
+    func testCheckCancellationRunsOnceAndClearsBusyState() {
+        let updater = AppUpdater()
+        var cancellations = 0
+        updater.showUserInitiatedUpdateCheck { cancellations += 1 }
+        XCTAssertTrue(updater.canCancel)
+        updater.cancel()
+        updater.cancel()
+        XCTAssertEqual(cancellations, 1)
+        XCTAssertFalse(updater.busy)
+        XCTAssertFalse(updater.canCancel)
+    }
+
+    func testDownloadCancellationEndsWhenVerificationStarts() {
+        let updater = AppUpdater()
+        var cancellations = 0
+        updater.showDownloadInitiated { cancellations += 1 }
+        XCTAssertTrue(updater.canCancel)
+        updater.showDownloadDidStartExtractingUpdate()
+        updater.cancel()
+        XCTAssertEqual(cancellations, 0)
+        XCTAssertFalse(updater.canCancel)
+        XCTAssertTrue(updater.busy)
+    }
+
+    func testDeferredInstallationResumesOnlyWhenIdle() {
+        let updater = AppUpdater()
+        updater.canInstall = { false }
+        var installations = 0
+        updater.showReady(toInstallAndRelaunch: { _ in installations += 1 })
+        updater.resumeDeferredInstallationIfPossible()
+        XCTAssertEqual(installations, 0)
+        updater.canInstall = { true }
+        updater.resumeDeferredInstallationIfPossible()
+        updater.resumeDeferredInstallationIfPossible()
+        XCTAssertEqual(installations, 1)
+    }
+
     func testInstallationWaitsForTransferThenResumes() {
         let updater = AppUpdater()
         updater.canInstall = { false }
@@ -1421,6 +1458,17 @@ final class AppUpdaterTests: XCTestCase {
 }
 
 final class ProductUpgradePolicyTests: XCTestCase {
+    func testStatusItemDropAcceptsFilesAndRejectsWebLinks() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let file = URL(fileURLWithPath: "/tmp/Nearby Drop test.txt")
+        pasteboard.writeObjects([file as NSURL])
+        XCTAssertEqual(StatusItemDropTarget.fileURLs(from: pasteboard), [file])
+        pasteboard.clearContents()
+        pasteboard.writeObjects([URL(string: "https://example.com")! as NSURL])
+        XCTAssertTrue(StatusItemDropTarget.fileURLs(from: pasteboard).isEmpty)
+    }
+
     func testFavoritesPersistAsHintsAndCanBeRemoved() throws {
         let suite = "NearbyDrop.FavoritesTest." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

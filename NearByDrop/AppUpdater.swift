@@ -9,22 +9,28 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
     @Published private(set) var updateDetail = ""
     @Published private(set) var version: String?
     @Published private(set) var busy = false
-    @Published private(set) var automaticallyChecksForUpdates = true
+    @Published private(set) var canCancel = false
     @Published private(set) var lastCheckedAt: Date?
     var canInstall: () -> Bool = { true }
     var onAvailabilityChanged: ((Bool) -> Void)?
     private var installReply: ((SPUUserUpdateChoice) -> Void)?
     private var retryTermination: (() -> Void)?
+    private var installationDeferred = false
+    private var cancelReply: (() -> Void)? {
+        didSet { canCancel = cancelReply != nil }
+    }
     private var downloaded: UInt64 = 0
     private var expected: UInt64 = 0
-    private var updaterStarted = false
     private lazy var updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: nil)
 
     func start() {
         do {
             try updater.start()
-            updaterStarted = true
-            automaticallyChecksForUpdates = updater.automaticallyChecksForUpdates
+            // Restore the release policy even when an older installation disabled checks.
+            if Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool == true {
+                updater.automaticallyChecksForUpdates = true
+                updater.automaticallyDownloadsUpdates = true
+            }
             lastCheckedAt = updater.lastUpdateCheckDate
         } catch {
             message = "Update failed: \(error.localizedDescription)"
@@ -39,10 +45,15 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
         updater.checkForUpdates()
     }
 
-    func setAutomaticallyChecksForUpdates(_ enabled: Bool) {
-        guard updaterStarted, updater.automaticallyChecksForUpdates != enabled else { return }
-        updater.automaticallyChecksForUpdates = enabled
-        automaticallyChecksForUpdates = updater.automaticallyChecksForUpdates
+    func cancel() {
+        guard let reply = cancelReply else { return }
+        cancelReply = nil
+        installReply = nil
+        version = nil
+        busy = false
+        message = "Update cancelled. Automatic updates remain on."
+        onAvailabilityChanged?(false)
+        reply()
     }
 
     func install() {
@@ -61,26 +72,53 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
         reply(.install)
     }
 
+    func resumeDeferredInstallationIfPossible() {
+        guard installationDeferred, canInstall() else { return }
+        installationDeferred = false
+        install()
+    }
+
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
         reply(SUUpdatePermissionResponse(automaticUpdateChecks: true, sendSystemProfile: false))
     }
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        cancelReply = cancellation
         busy = true
         message = "Checking for updates…"
         updateDetail = ""
     }
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        cancelReply = nil
         version = appcastItem.displayVersionString
         message = "Version \(appcastItem.displayVersionString) is available."
         updateDetail = ""
         lastCheckedAt = updater.lastUpdateCheckDate ?? Date()
+        if appcastItem.isInformationOnlyUpdate {
+            version = nil
+            busy = false
+            message = "Update information is available in Release Notes."
+            onAvailabilityChanged?(false)
+            reply(.dismiss)
+            return
+        }
         installReply = reply
         busy = false
         onAvailabilityChanged?(true)
+        if !state.userInitiated {
+            if state.stage == .installing && !canInstall() {
+                deferInstallationForTransfer()
+                return
+            }
+            installReply = nil
+            busy = true
+            message = "Preparing automatic update…"
+            reply(.install)
+        }
     }
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {}
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        cancelReply = nil
         let nsError = error as NSError
         let reason = (nsError.userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber)?.int32Value
         switch reason {
@@ -97,10 +135,12 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
         acknowledgement()
     }
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        cancelReply = nil
         message = "Update failed: \(error.localizedDescription)"
         updateDetail = diagnosticDetails(for: error)
         installReply = nil
         retryTermination = nil
+        installationDeferred = false
         version = nil
         busy = false
         onAvailabilityChanged?(false)
@@ -112,6 +152,7 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
         return error.localizedRecoverySuggestion ?? error.localizedDescription
     }
     func showDownloadInitiated(cancellation: @escaping () -> Void) {
+        cancelReply = cancellation
         downloaded = 0
         expected = 0
         busy = true
@@ -122,10 +163,12 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
         downloaded += length
         if expected > 0 { message = "Downloading update… \(min(100, Int(Double(downloaded) / Double(expected) * 100)))%" }
     }
-    func showDownloadDidStartExtractingUpdate() { message = "Verifying update…" }
+    func showDownloadDidStartExtractingUpdate() { cancelReply = nil; message = "Verifying update…" }
     func showExtractionReceivedProgress(_ progress: Double) {}
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        cancelReply = nil
         guard canInstall() else {
+            installationDeferred = true
             installReply = reply
             busy = false
             message = "Update ready. Finish the transfer to install it."
@@ -142,11 +185,12 @@ final class AppUpdater: NSObject, ObservableObject, SPUUserDriver {
         }
     }
     func deferInstallationForTransfer() {
+        installationDeferred = true
         busy = false
         message = "Finish the transfer to update."
     }
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) { acknowledgement() }
-    func dismissUpdateInstallation() { busy = false }
+    func dismissUpdateInstallation() { cancelReply = nil; busy = false }
 }
 
 struct AppUpdateView: View {
@@ -209,6 +253,11 @@ struct AppUpdateView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            if updater.canCancel {
+                Button("Cancel", role: .cancel, action: updater.cancel)
+                    .buttonStyle(.nearbyCompactSecondary)
+            }
 
             Button {
                 if updater.version != nil {

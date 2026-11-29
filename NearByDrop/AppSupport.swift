@@ -418,3 +418,46 @@ final class FavoriteRecipients: ObservableObject {
     func remove(_ id: UUID) { items.removeAll { $0.id == id }; save() }
     private func save() { if let data = try? JSONEncoder().encode(items) { defaults.set(data, forKey: key) } }
 }
+
+/// The status button remains the accessible click target; its overlay accepts Finder files.
+final class StatusItemDropTarget: NSView {
+    var canReceive: () -> Bool = { false }
+    var onReceive: ([URL]) -> Void = { _ in }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    static func fileURLs(from pasteboard: NSPasteboard) -> [URL] {
+        (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        (superview as? NSStatusBarButton)?.performClick(nil)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard canReceive(), !Self.fileURLs(from: sender.draggingPasteboard).isEmpty else { return [] }
+        (superview as? NSStatusBarButton)?.highlight(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        (superview as? NSStatusBarButton)?.highlight(false)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        (superview as? NSStatusBarButton)?.highlight(false)
+        guard canReceive() else { return false }
+        let urls = Self.fileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+        onReceive(urls)
+        return true
+    }
+}

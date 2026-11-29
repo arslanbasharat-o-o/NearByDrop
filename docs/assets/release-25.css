@@ -1,4 +1,4 @@
-/* Release 2.5: real app previews, using the site's shared appearance tokens. */
+/* Release showcase: real app previews, using the site's shared appearance tokens. */
 .hero-proof-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(220px, .7fr); max-width: none; gap: 48px; align-items: center; }
 .release-jump { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-top: 24px; font-size: 13px; color: var(--site-muted); }
 .release-jump a, .release-notes-link { color: var(--site-accent); text-underline-offset: 5px; }
@@ -16,6 +16,9 @@
 .theme-preview--vice { background: #1d152b; border-color: #61465b; color: #f7efff; }
 .theme-preview--coastal { background: #fff4e4; border-color: #d7c6aa; color: #1c403e; }
 .theme-preview--midnight { background: #101f34; border-color: #28485d; color: #e9f6ff; }
+.theme-preview--forest { background: #101d18; border-color: #52735d; color: #f1f8ed; }
+.theme-preview--lavender { background: #f3eefa; border-color: #b4a0cc; color: #30243f; }
+.theme-preview--ember { background: #24150f; border-color: #946248; color: #fff4e8; }
 .theme-preview span { font: 10px/1.6 var(--font-mono, monospace); letter-spacing: .08em; }
 .theme-preview h3 { margin: 8px 0; font-size: 25px; line-height: 1.2; font-weight: 650; letter-spacing: -.02em; }
 .theme-preview p { font-size: 13px; line-height: 1.7; margin-bottom: 24px; }
