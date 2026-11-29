@@ -15,7 +15,18 @@
   </p>
 </div>
 
-## New in 2.5
+## New in 2.6
+
+- Drop files onto the menu bar icon, then choose a receiver.
+- Resize Connection Doctor; its actions stay visible while details scroll.
+- Cancel screenshot preparation or update checks and downloads.
+- Try Forest Trail, Lavender Sky and Ember Glow in Appearance.
+- Automatic updates stay on and restart the app after transfers and unfinished sharing tasks finish.
+
+[2.6 release notes](https://github.com/arslanbasharat-o-o/NearByDrop/releases/tag/v2.6.0)
+
+
+## Original themes
 
 **Three original themes. More ways to share.**
 
@@ -38,6 +49,7 @@ App previews use sample files and device names. System, Light and Dark remain av
 
 
 Nearby Drop is an independent macOS menu bar app. It is not affiliated with Google or Apple.
+
 
 ## Install
 

@@ -187,6 +187,9 @@ enum AppTheme: String, CaseIterable, Identifiable {
     case viceNights = "Vice Nights"
     case coastalSunrise = "Coastal Sunrise"
     case midnightRoute = "Midnight Route"
+    case forestTrail = "Forest Trail"
+    case lavenderSky = "Lavender Sky"
+    case emberGlow = "Ember Glow"
 
     var id: String { rawValue }
 
@@ -198,14 +201,17 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .viceNights: return "sun.horizon.fill"
         case .coastalSunrise: return "sun.max.fill"
         case .midnightRoute: return "road.lanes"
+        case .forestTrail: return "leaf.fill"
+        case .lavenderSky: return "cloud.fill"
+        case .emberGlow: return "flame.fill"
         }
     }
 
     var colorScheme: ColorScheme? {
         switch self {
         case .system: return nil
-        case .light, .coastalSunrise: return .light
-        case .dark, .viceNights, .midnightRoute: return .dark
+        case .light, .coastalSunrise, .lavenderSky: return .light
+        case .dark, .viceNights, .midnightRoute, .forestTrail, .emberGlow: return .dark
         }
     }
 
@@ -213,9 +219,9 @@ enum AppTheme: String, CaseIterable, Identifiable {
         switch self {
         case .system:
             NSApp.appearance = nil
-        case .light, .coastalSunrise:
+        case .light, .coastalSunrise, .lavenderSky:
             NSApp.appearance = NSAppearance(named: .aqua)
-        case .dark, .viceNights, .midnightRoute:
+        case .dark, .viceNights, .midnightRoute, .forestTrail, .emberGlow:
             NSApp.appearance = NSAppearance(named: .darkAqua)
         }
     }
@@ -578,6 +584,15 @@ extension AppTheme {
         case .midnightRoute:
             return NearbyThemePalette(background: 0x0B1724, surface: 0x162838, text: 0xF3F7FC, secondary: 0xB6CBDA,
                                       accent: 0x70DADD, signal: 0xF5A66F, button: 0x17626C, border: 0x456B80, success: 0x85D8AF, error: 0xFFAAA5)
+        case .forestTrail:
+            return NearbyThemePalette(background: 0x101D18, surface: 0x1D3027, text: 0xF1F8ED, secondary: 0xBCD1BE,
+                                      accent: 0xA4DEAA, signal: 0xEBD18B, button: 0x326343, border: 0x52735D, success: 0xA4DEAA, error: 0xFFB4A5)
+        case .lavenderSky:
+            return NearbyThemePalette(background: 0xF3EEFA, surface: 0xFCFAFF, text: 0x30243F, secondary: 0x63516F,
+                                      accent: 0x6B3CA0, signal: 0x355C85, button: 0x6B3CA0, border: 0xB4A0CC, success: 0x326443, error: 0xA02842)
+        case .emberGlow:
+            return NearbyThemePalette(background: 0x24150F, surface: 0x38231B, text: 0xFFF4E8, secondary: 0xE3C0A8,
+                                      accent: 0xFFBC87, signal: 0xF6D98E, button: 0x95421D, border: 0x946248, success: 0xADDB9D, error: 0xFFB4A5)
         }
     }
 
@@ -586,6 +601,9 @@ extension AppTheme {
         case .viceNights: return "Sunset pink. Ocean cyan. After-dark palms."
         case .coastalSunrise: return "Warm cream. Tropical teal. A softer morning."
         case .midnightRoute: return "Midnight navy. Cyan signals. Clear passage."
+        case .forestTrail: return "Deep green. Soft moss. A quieter workspace."
+        case .lavenderSky: return "Pale lilac. Violet accents. A lighter outlook."
+        case .emberGlow: return "Warm charcoal. Amber signals. Fireside focus."
         default: return "Familiar macOS appearance."
         }
     }

@@ -2,6 +2,7 @@ import Cocoa
 import SwiftUI
 import NearbyShare
 import UserNotifications
+import Combine
 
 @main
 class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDelegate, UNUserNotificationCenterDelegate {
@@ -9,8 +10,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
     private let popover = NSPopover()
     lazy var model = TransferModel()
     private lazy var settingsWindow = SettingsWindowController(model: model)
+    private lazy var doctorWindow = ConnectionDoctorWindowController(model: model)
     private var outsideClickMonitor: Any?
     private var localClickMonitor: Any?
+    private var updateIdleObserver: AnyCancellable?
 
 #if DEBUG
     private var designPreviewWindow: NSWindow?
@@ -44,10 +47,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
             guard let model=self?.model else { return false }
             return !model.sending && model.incoming.isEmpty && !model.usb.transferring
         }
+        AppUpdater.shared.canAutomaticallyInstall = { [weak self] in
+            guard let model = self?.model else { return false }
+            return !model.hasPendingSharingWork
+        }
         AppUpdater.shared.onAvailabilityChanged = { [weak self] available in
             self?.statusItem?.button?.title = available ? " •" : ""
             self?.statusItem?.button?.setAccessibilityLabel(available ? "Nearby Drop, update available" : "Nearby Drop")
         }
+        updateIdleObserver = model.objectWillChange.merge(with: model.usb.objectWillChange)
+            .receive(on: RunLoop.main)
+            .sink { _ in AppUpdater.shared.resumeDeferredInstallationIfPossible() }
         model.onConsent = { [weak self] id, accept in self?.consent(id, accept: accept) }
         NSApp.setActivationPolicy(.accessory)
         setupMainMenu()
@@ -57,6 +67,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
         statusItem.button?.target = self
         statusItem.button?.action = #selector(toggleMenu)
         statusItem.button?.setAccessibilityLabel("Nearby Drop")
+        if let button = statusItem.button {
+            let dropTarget = StatusItemDropTarget(frame: button.bounds)
+            dropTarget.autoresizingMask = [.width, .height]
+            dropTarget.canReceive = { [weak self] in
+                guard let self else { return false }
+                return !self.model.sending && !self.model.usb.busy && !self.model.isShowingUtilitySheet
+            }
+            dropTarget.onReceive = { [weak self] urls in
+                guard let self else { return }
+                self.model.setFiles(urls)
+                self.model.tab = .send
+                self.showPopover()
+            }
+            button.addSubview(dropTarget)
+        }
         ThemeManager.shared.onMenuBarIconChanged = { [weak self] in
             self?.statusItem.button?.image = ThemeManager.shared.menuBarImage()
         }
@@ -93,6 +118,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
                 self?.showPopover()
             })
         }
+    }
+
+    func showConnectionDoctor() {
+        popover.performClose(nil)
+        doctorWindow.show()
     }
 
     private func setupMainMenu() {
@@ -409,7 +439,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
         completionHandler([.banner, .sound])
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if AppUpdater.shared.busy && !AppUpdater.shared.canInstall() {
+        if AppUpdater.shared.busy && !AppUpdater.shared.canRestart {
             AppUpdater.shared.deferInstallationForTransfer()
             return .terminateCancel
         }
@@ -623,7 +653,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
                 guide: {},
                 privacy: {}
             )
-            .preferredColorScheme(ThemeManager.shared.resolvedTheme == .coastalSunrise || ThemeManager.shared.resolvedTheme == .light ? .light : .dark)
+            .preferredColorScheme(ThemeManager.shared.resolvedTheme.colorScheme ?? .light)
             
             scenes.append((AnyView(view), CGSize(width: NearbyWindowMetrics.menuPopoverWidth,
                                                 height: MenuView.preferredHeight(for: fixture)), filename))
@@ -631,13 +661,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
         let settingsModel = TransferModel.makePreviewFixture(tab: .receive, state: .receiveReady)
         let controller = SettingsWindowController(model: settingsModel, createWindow: false)
         controller.selectedTab = .appearance
-        scenes.append((AnyView(SettingsView(model: settingsModel, controller: controller).preferredColorScheme(ThemeManager.shared.resolvedTheme == .coastalSunrise || ThemeManager.shared.resolvedTheme == .light ? .light : .dark)),
+        scenes.append((AnyView(SettingsView(model: settingsModel, controller: controller).preferredColorScheme(ThemeManager.shared.resolvedTheme.colorScheme ?? .light)),
                        NearbyWindowMetrics.settingsContentSize, "appearance.jpg"))
 
         for step in 0..<7 {
             scenes.append((AnyView(OnboardingView(onFinish: {}, previewStep: step)), NearbyWindowMetrics.onboardingContentSize, "onboarding-\(step + 1).jpg"))
         }
         scenes.append((AnyView(ConnectionDoctorView(model: settingsModel)), CGSize(width: 540, height: 560), "doctor.jpg"))
+        scenes.append((AnyView(ConnectionDoctorView(model: settingsModel)), CGSize(width: 440, height: 360), "doctor-compact.jpg"))
+        scenes.append((AnyView(ConnectionDoctorView(model: settingsModel)), CGSize(width: 720, height: 700), "doctor-expanded.jpg"))
         scenes.append((AnyView(TextSharingView(onShare: { _,_ in })), CGSize(width: 490, height: 430), "text-share.jpg"))
         scenes.append((AnyView(ScreenshotSharingView(onShare: { _ in })), CGSize(width: 540, height: 300), "screenshot-share.jpg"))
 
@@ -769,9 +801,9 @@ struct MenuView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDragging = false
-    @State private var showingDoctor = false
     @State private var showingText = false
     @State private var showingScreenshot = false
+    @State private var showingClearHistoryConfirmation = false
     @ObservedObject private var favorites = FavoriteRecipients.shared
 
     static func preferredHeight(for model: TransferModel) -> CGFloat {
@@ -912,7 +944,7 @@ struct MenuView: View {
                 Spacer(minLength: 0)
 
                 Menu {
-                    Button("Connection Doctor…") { showingDoctor = true }
+                    Button("Connection Doctor…") { (NSApp.delegate as? AppDelegate)?.showConnectionDoctor() }
                     Button("Export Diagnostic Report…") { (NSApp.delegate as? AppDelegate)?.openDiagnosticReport(nil) }
                     Button("Send Text or Link…") { showingText = true }
                     Button("Screenshot to Device…") { showingScreenshot = true }
@@ -953,8 +985,13 @@ struct MenuView: View {
         .frame(width: NearbyWindowMetrics.menuPopoverWidth, height: preferredHeight)
         .nearbyThemedWindow()
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onChange(of: showingDoctor || showingText || showingScreenshot) { _, active in model.isShowingUtilitySheet = active }
-        .sheet(isPresented: $showingDoctor) { ConnectionDoctorView(model: model) }
+        .onChange(of: showingText || showingScreenshot || showingClearHistoryConfirmation) { _, active in model.isShowingUtilitySheet = active }
+        .alert("Clear Transfer History?", isPresented: $showingClearHistoryConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear History", role: .destructive) { model.clearHistory() }
+        } message: {
+            Text("This removes the transfer list from this Mac. Your files stay in place.")
+        }
         .sheet(isPresented: $showingText) {
             TextSharingView { text, isLink in
                 try model.stageSharedContent(ExplicitShareContent.data(text, isLink: isLink), name: isLink ? "Shared link.txt" : "Shared text.txt")
@@ -964,6 +1001,7 @@ struct MenuView: View {
             ScreenshotSharingView { data in try model.stageSharedContent(data, name: "Screenshot.png") }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDragging) { providers in
+            guard !model.sending, !model.usb.busy, !model.isShowingUtilitySheet else { return false }
             let group = DispatchGroup()
             var loadedURLs: [URL] = []
             let lock = NSLock()
@@ -1201,7 +1239,7 @@ struct MenuView: View {
                         .frame(width: 52, height: 52)
                         .background(theme.presentationAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     Text("Looking nearby…").font(NearbyTypography.prominentBody)
-                    Button("Fix Connection") { showingDoctor = true }.buttonStyle(.nearbySecondary)
+                    Button("Fix Connection") { (NSApp.delegate as? AppDelegate)?.showConnectionDoctor() }.buttonStyle(.nearbySecondary)
                 }
                 .frame(maxWidth: .infinity)
                 Spacer(minLength: 0)
@@ -1408,7 +1446,7 @@ struct MenuView: View {
             }
             .buttonStyle(.nearbyPrimary)
             .disabled(model.receivingPaused)
-            Button("Fix Connection") { showingDoctor = true }.buttonStyle(.nearbyQuiet)
+            Button("Fix Connection") { (NSApp.delegate as? AppDelegate)?.showConnectionDoctor() }.buttonStyle(.nearbyQuiet)
             Spacer(minLength: 2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1555,7 +1593,7 @@ struct MenuView: View {
                 Text("Recent transfers").font(.system(size: 14, weight: .medium))
                 Spacer()
                 if !model.history.isEmpty {
-                    Button("Clear", role: .destructive) { model.clearHistory() }
+                    Button("Clear", role: .destructive) { showingClearHistoryConfirmation = true }
                         .buttonStyle(.nearbyCompactDestructive)
                 }
             }

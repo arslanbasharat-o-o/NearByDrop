@@ -67,7 +67,7 @@ for appearance in AppTheme.allCases {
             precondition(ratio(theme.navigationText(selected: true), palette.background) >= 4.5)
         }
     }
-    precondition(appearance.colorScheme == (appearance == .coastalSunrise ? .light : .dark))
+    precondition(appearance.colorScheme == ([AppTheme.coastalSunrise, .lavenderSky].contains(appearance) ? .light : .dark))
     print("Appearance persistence and contrast passed: \(appearance.rawValue)")
 }
 print("Edition preset respects later user choices; standard appearances retained.")

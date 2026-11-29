@@ -9,7 +9,7 @@
     <key>SUPublicEDKey</key><string>1TqpRsU8jS73PWVgvzEQiHjWM7VqV3JX9LGQdJBtGPo=</string>
     <key>SUEnableAutomaticChecks</key><true/>
     <key>SUScheduledCheckInterval</key><integer>86400</integer>
-    <key>SUAutomaticallyUpdate</key><false/>
+    <key>SUAutomaticallyUpdate</key><true/>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>SURequireSignedFeed</key><true/>
 	<key>NSBonjourServices</key>
