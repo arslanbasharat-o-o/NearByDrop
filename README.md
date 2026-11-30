@@ -18,6 +18,16 @@
 
 Nearby Drop is an independent macOS menu bar app by Arslan Basharat. It works with compatible Android and Windows Quick Share clients and includes an Android USB MTP browser. It is separate from [NearDrop by grishka](https://github.com/grishka/NearDrop) and is not affiliated with Google or Apple.
 
+## Find us on
+
+[![Download on Uptodown](https://img.shields.io/badge/Uptodown-Download%20for%20Mac-00AEEF?style=flat-square)](https://nearby-drop.en.uptodown.com/mac)
+[![Listed on Product Hunt](https://img.shields.io/badge/Listed%20on-Product%20Hunt-DA552F?style=flat-square)](https://www.producthunt.com/products/nearby-drop)
+[![Listed on MacGrove](https://img.shields.io/badge/Listed%20on-MacGrove-39755A?style=flat-square)](https://macgrove.app/apps/nearby-drop)
+[![Listed on MenuBarApps](https://img.shields.io/badge/Listed%20on-MenuBarApps-555555?style=flat-square)](https://www.macosmenubar.com/nearby-drop)
+[![Listed on Awesome Mac](https://img.shields.io/badge/Listed%20on-Awesome%20Mac-FC60A8?style=flat-square)](https://github.com/jaywcjlove/awesome-mac#file-sharing)
+
+Thanks to these communities for helping people discover Nearby Drop.
+
 ## Install
 
 1. Download the [latest release](https://github.com/arslanbasharat-o-o/NearByDrop/releases/latest) and open its DMG.
@@ -81,7 +91,7 @@ System, Light and Dark remain available. Previews use sample files and device na
 
 Wireless transfers connect directly over the local network; Nearby Drop does not relay files through its own cloud service. USB MTP uses the cable. Transfer history stays on your Mac and can be cleared without deleting your files.
 
-. See the [privacy policy](https://arslanbasharat-o-o.github.io/NearByDrop/legal/privacy.html) for fields, retention and update checks.
+See the [privacy policy](https://arslanbasharat-o-o.github.io/NearByDrop/legal/privacy.html) for fields, retention and update checks.
 
 ## Help and project resources
 
