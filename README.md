@@ -81,7 +81,7 @@ System, Light and Dark remain available. Previews use sample files and device na
 
 Wireless transfers connect directly over the local network; Nearby Drop does not relay files through its own cloud service. USB MTP uses the cable. Transfer history stays on your Mac and can be cleared without deleting your files.
 
-Current public builds send diagnostics automatically after the setup disclosure, with no in-app reporting switch. Basic activity reports include a random installation ID, app/macOS versions, Mac hardware model, the Mac's advertised name and the other device's advertised name/type after a successful wireless transfer. Device names may identify people. Operational reports add outcomes, error categories and bucketed timing/size/count information. Reports exclude filenames, paths and file contents. See the [privacy policy](https://arslanbasharat-o-o.github.io/NearByDrop/legal/privacy.html) for fields, retention and update checks.
+. See the [privacy policy](https://arslanbasharat-o-o.github.io/NearByDrop/legal/privacy.html) for fields, retention and update checks.
 
 ## Help and project resources
 
