@@ -170,51 +170,48 @@ struct SharingWorkspaceView: View {
 
     @ToolbarContentBuilder
     private var workspaceToolbar: some ToolbarContent {
-        if activeSection == .transfers {
-            ToolbarItem(placement: .primaryAction) {
-                if model.queuePaused {
-                    Button {
-                        model.runQueue()
-                    } label: {
-                        Label("Run Queue", systemImage: "play.fill")
-                    }
-                    .disabled(model.queuedSends.isEmpty)
-                } else {
-                    Button {
-                        model.pauseQueue()
-                    } label: {
-                        Label("Pause Queue", systemImage: "pause.fill")
-                    }
-                }
-            }
-        } else if activeSection == .usb {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    model.usb.reviewMediaImport()
-                } label: {
-                    Label("Review Media Import", systemImage: "photo.on.rectangle.angled")
-                }
-                .disabled(model.usb.busy || model.sending || !model.incoming.isEmpty || model.usb.mediaImportCandidates.isEmpty)
-            }
-        } else if activeSection == .announcements {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    Task { await announcements.refresh() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(announcements.busy)
-            }
+        ToolbarItemGroup(placement: .primaryAction) {
+            primaryToolbarControls
         }
-
-        if activeSection != .diagnostics {
-            ToolbarItem(placement: .automatic) {
+        ToolbarItem(placement: .automatic) {
+            if activeSection != .diagnostics {
                 Button {
                     state.section = .diagnostics
                 } label: {
                     Label("Connection Doctor", systemImage: "stethoscope")
                 }
             }
+        }
+    }
+
+    // Keep view branching out of ToolbarContent's generic builder for Xcode 26.
+    @ViewBuilder
+    private var primaryToolbarControls: some View {
+        switch activeSection {
+        case .transfers:
+            Button {
+                if model.queuePaused { model.runQueue() } else { model.pauseQueue() }
+            } label: {
+                Label(model.queuePaused ? "Run Queue" : "Pause Queue",
+                      systemImage: model.queuePaused ? "play.fill" : "pause.fill")
+            }
+            .disabled(model.queuePaused && model.queuedSends.isEmpty)
+        case .usb:
+            Button {
+                model.usb.reviewMediaImport()
+            } label: {
+                Label("Review Media Import", systemImage: "photo.on.rectangle.angled")
+            }
+            .disabled(model.usb.busy || model.sending || !model.incoming.isEmpty || model.usb.mediaImportCandidates.isEmpty)
+        case .announcements:
+            Button {
+                Task { await announcements.refresh() }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .disabled(announcements.busy)
+        default:
+            EmptyView()
         }
     }
 
