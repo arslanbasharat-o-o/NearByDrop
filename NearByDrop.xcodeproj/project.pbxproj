@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B27000000000000000000007 = {isa = PBXBuildFile; fileRef = B27100000000000000000007; };
+		B27000000000000000000006 /* SharingIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27100000000000000000006; };
+		B27000000000000000000005 /* SharingWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27100000000000000000005; };
+		B27000000000000000000004 /* MediaImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27100000000000000000004; };
+		B27000000000000000000003 /* Announcements.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27100000000000000000003; };
+		B27000000000000000000002 /* TransferRecipes.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27100000000000000000002; };
+		B27000000000000000000001 /* WorkspaceLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27100000000000000000001; };
         AF0000000000000000000001 = {isa = PBXBuildFile; fileRef = AF0000000000000000000002; };
         AF0000000000000000000003 = {isa = PBXBuildFile; fileRef = AF0000000000000000000002; };
         AE0000000000000000000001 = {isa = PBXBuildFile; fileRef = AE0000000000000000000002; };
@@ -148,6 +155,13 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		B27100000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceVerification.swift; sourceTree = "<group>"; };
+		B27100000000000000000006 /* SharingIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingIntents.swift; sourceTree = "<group>"; };
+		B27100000000000000000005 /* SharingWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingWorkspace.swift; sourceTree = "<group>"; };
+		B27100000000000000000004 /* MediaImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaImport.swift; sourceTree = "<group>"; };
+		B27100000000000000000003 /* Announcements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Announcements.swift; sourceTree = "<group>"; };
+		B27100000000000000000002 /* TransferRecipes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferRecipes.swift; sourceTree = "<group>"; };
+		B27100000000000000000001 /* WorkspaceLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceLibrary.swift; sourceTree = "<group>"; };
         AF0000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperationalDiagnostics.swift; sourceTree = "<group>"; };
         AE0000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductFeatures.swift; sourceTree = "<group>"; };
         AC0000000000000000000002 /* TransferFileSafety.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferFileSafety.swift; sourceTree = "<group>"; };
@@ -310,6 +324,13 @@
 			children = (
 				69B5994C30598C1300449F58 /* Info.plist */,
 				69DA9A1129E0BF5100A442DA /* AppDelegate.swift */,
+				B27100000000000000000007,
+				B27100000000000000000006 /* SharingIntents.swift */,
+				B27100000000000000000005 /* SharingWorkspace.swift */,
+				B27100000000000000000004 /* MediaImport.swift */,
+				B27100000000000000000003 /* Announcements.swift */,
+				B27100000000000000000002 /* TransferRecipes.swift */,
+				B27100000000000000000001 /* WorkspaceLibrary.swift */,
                 AE0000000000000000000002,
                 AF0000000000000000000002,
 				A10000000000000000000002 /* UsageAnalytics.swift */,
@@ -579,6 +600,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				69DA9A1229E0BF5100A442DA /* AppDelegate.swift in Sources */,
+				B27000000000000000000007,
+				B27000000000000000000006 /* SharingIntents.swift in Sources */,
+				B27000000000000000000005 /* SharingWorkspace.swift in Sources */,
+				B27000000000000000000004 /* MediaImport.swift in Sources */,
+				B27000000000000000000003 /* Announcements.swift in Sources */,
+				B27000000000000000000002 /* TransferRecipes.swift in Sources */,
+				B27000000000000000000001 /* WorkspaceLibrary.swift in Sources */,
 				A10000000000000000000001 /* UsageAnalytics.swift in Sources */,
 				69E000022E44000100000001 /* TransferWindow.swift in Sources */,
 				69E000022E44000100000002 /* QRCodeScanner.swift in Sources */,
@@ -701,7 +729,7 @@
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 29;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -713,7 +741,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 2.6.0;
+				MARKETING_VERSION = 2.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.arslanbasharat.NearByDrop.ShareExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -728,7 +756,7 @@
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 29;
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -740,7 +768,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 2.6.0;
+				MARKETING_VERSION = 2.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.arslanbasharat.NearByDrop.ShareExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -887,7 +915,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 29;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -916,7 +944,7 @@
 					"$(PROJECT_DIR)/Vendor/USB/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 2.6.0;
+				MARKETING_VERSION = 2.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.arslanbasharat.NearByDrop;
 				PRODUCT_MODULE_NAME = NearByDrop;
 				PRODUCT_NAME = "Nearby Drop";
@@ -939,7 +967,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 29;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -968,7 +996,7 @@
 					"$(PROJECT_DIR)/Vendor/USB/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 2.6.0;
+				MARKETING_VERSION = 2.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.arslanbasharat.NearByDrop;
 				PRODUCT_MODULE_NAME = NearByDrop;
 				PRODUCT_NAME = "Nearby Drop";
@@ -1064,7 +1092,7 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-        AD0000000000000000000005 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = {kind = exactVersion; version = 2.10.1; }; };
+        AD0000000000000000000005 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = {kind = exactVersion; version = 2.11.0; }; };
 		693D8DCA2E43771D00E8E7F4 /* XCRemoteSwiftPackageReference "qrcode" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/dagronf/qrcode.git";

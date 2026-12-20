@@ -3,17 +3,18 @@ import SwiftUI
 import NearbyShare
 import UserNotifications
 import Combine
+import UniformTypeIdentifiers
 
 @main
 class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDelegate, UNUserNotificationCenterDelegate {
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
     lazy var model = TransferModel()
-    private lazy var settingsWindow = SettingsWindowController(model: model)
-    private lazy var doctorWindow = ConnectionDoctorWindowController(model: model)
+    private var workspaceWindow: SharingWorkspaceController?
     private var outsideClickMonitor: Any?
     private var localClickMonitor: Any?
     private var updateIdleObserver: AnyCancellable?
+    private var workspaceIdleObserver: AnyCancellable?
 
 #if DEBUG
     private var designPreviewWindow: NSWindow?
@@ -22,11 +23,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
 #if DEBUG
+        if CommandLine.arguments.contains("--test-workspace") {
+            Task { @MainActor in
+                do { try await WorkspaceVerification.run(); exit(0) }
+                catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--preview-workspace"), PreviewRuntime.isSwiftUIPreviews {
+            let fixture = TransferModel.makePreviewFixture(tab: .send, state: .sendFailure)
+            let workspace = SharingWorkspaceController(model: fixture)
+            workspaceWindow = workspace
+            NSApp.setActivationPolicy(.regular)
+            workspace.show(.transfers)
+            return
+        }
         if Bundle.main.object(forInfoDictionaryKey: "NearbyDropDesignPreview") as? Bool == true {
             showDesignPreview(); return
         }
 #endif
-        guard !PreviewRuntime.isSwiftUIPreviews else { return }
 #if DEBUG
         if let idx = CommandLine.arguments.firstIndex(of: "--generate-screenshots"),
            CommandLine.arguments.count > idx + 1 {
@@ -34,6 +49,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
             exit(0)
         }
 #endif
+        guard !PreviewRuntime.isSwiftUIPreviews else { return }
         ThemeManager.shared.applyViceNightsEditionIfNeeded(
             Bundle.main.object(forInfoDictionaryKey: "ViceNightsEdition") as? Bool == true
         )
@@ -43,13 +59,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
         UNUserNotificationCenter.current().delegate = self
         model.enableDefaultLaunchAtLoginIfNeeded()
         UsageAnalytics.start()
+        AnnouncementService.shared.start()
         AppUpdater.shared.canInstall = { [weak self] in
             guard let model=self?.model else { return false }
-            return !model.sending && model.incoming.isEmpty && !model.usb.transferring
+            return !model.sending && model.incoming.isEmpty && !model.usb.busy
+                && model.queuedSends.isEmpty && !model.preparingQueuedFiles
+                && !(self?.workspaceWindow?.hasPendingWork ?? false)
         }
         AppUpdater.shared.canAutomaticallyInstall = { [weak self] in
             guard let model = self?.model else { return false }
-            return !model.hasPendingSharingWork
+            return !model.hasPendingSharingWork && !(self?.workspaceWindow?.hasPendingWork ?? false)
         }
         AppUpdater.shared.onAvailabilityChanged = { [weak self] available in
             self?.statusItem?.button?.title = available ? " •" : ""
@@ -86,7 +105,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
             self?.statusItem.button?.image = ThemeManager.shared.menuBarImage()
         }
 
-        popover.contentViewController = NSHostingController(rootView: MenuView(
+        let popoverHosting = NSHostingController(rootView: MenuView(
             model: model,
             send: { [weak self] in self?.sendFiles(nil) },
             scan: { [weak self] in self?.scanCode(nil) },
@@ -94,6 +113,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
             guide: { [weak self] in self?.openGuide(nil) },
             privacy: { [weak self] in self?.openPrivacy(nil) }
         ))
+        popoverHosting.sizingOptions = []
+        popover.contentViewController = popoverHosting
         popover.contentSize = NSSize(width: NearbyWindowMetrics.menuPopoverWidth, height: MenuView.preferredHeight(for: model))
         popover.behavior = .applicationDefined
         popover.delegate = self
@@ -121,8 +142,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
     }
 
     func showConnectionDoctor() {
+        showWorkspace(.diagnostics)
+    }
+
+    func showWorkspace(_ section: WorkspaceSection = .transfers) {
         popover.performClose(nil)
-        doctorWindow.show()
+        if workspaceWindow == nil {
+            let controller = SharingWorkspaceController(model: model)
+            workspaceWindow = controller
+            workspaceIdleObserver = controller.state.recipes.objectWillChange.merge(with: controller.state.objectWillChange)
+                .receive(on: RunLoop.main).sink { _ in AppUpdater.shared.resumeDeferredInstallationIfPossible() }
+        }
+        workspaceWindow?.show(section)
     }
 
     private func setupMainMenu() {
@@ -141,6 +172,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings(_:)), keyEquivalent: ",")
         settingsItem.target = self
         appMenu.addItem(settingsItem)
+        let workspaceItem = NSMenuItem(title: "Open Workspace…", action: #selector(openSharingWorkspace(_:)), keyEquivalent: "0")
+        workspaceItem.target = self
+        appMenu.addItem(workspaceItem)
         appMenu.addItem(NSMenuItem.separator())
         let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
         let servicesMenu = NSMenu(title: "Services")
@@ -245,6 +279,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
 
     // MARK: - NSPopoverDelegate
     func popoverWillShow(_ notification: Notification) {
+        let resolved = ThemeManager.shared.resolvedTheme
+        if let scheme = resolved.colorScheme {
+            popover.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
+        } else {
+            popover.appearance = nil
+        }
+        if let palette = resolved.palette, let view = popover.contentViewController?.view {
+            view.wantsLayer = true
+            view.layer?.backgroundColor = NSColor(palette.background).cgColor
+            view.layer?.isOpaque = true
+        } else if let view = popover.contentViewController?.view {
+            view.layer?.backgroundColor = nil
+        }
         if let window = popover.contentViewController?.view.window {
             window.level = .popUpMenu
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -257,6 +304,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
             window.level = .popUpMenu
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
             window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(nil)
             window.orderFrontRegardless()
         }
     }
@@ -350,20 +398,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
     }
     @objc func showMenu(_ sender: Any?) { showPopover() }
     @objc func openSettings(_ sender: Any?) {
-        popover.performClose(nil)
-        settingsWindow.show(tab: .general)
+        showWorkspace(.general)
     }
     @objc func openAppearance(_ sender: Any?) {
-        popover.performClose(nil)
-        settingsWindow.show(tab: .appearance)
+        showWorkspace(.appearance)
     }
     @objc func openGuide(_ sender: Any?) {
-        popover.performClose(nil)
-        OnboardingWindowController.showOnboarding()
+        showWorkspace(.guide)
     }
     @objc func openDiagnosticReport(_ sender: Any?) {
-        popover.performClose(nil)
-        settingsWindow.showDiagnosticReport()
+        showWorkspace(.diagnostics)
     }
     @objc func openPrivacy(_ sender: Any?) {
         popover.performClose(nil)
@@ -372,10 +416,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
         }
     }
     @objc func openAbout(_ sender: Any?) {
-        popover.performClose(nil)
-        settingsWindow.show(tab: .about)
+        showWorkspace(.about)
     }
-    @objc func openUpdates(_ sender: Any?) { openAbout(sender); AppUpdater.shared.check() }
+    @objc func openUpdates(_ sender: Any?) { showWorkspace(.about); AppUpdater.shared.check() }
     @objc func openGitHub(_ sender: Any?) {
         if let url = URL(string: "https://github.com/arslanbasharat-o-o/NearByDrop") {
             NSWorkspace.shared.open(url)
@@ -407,6 +450,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
         showPopover()
     }
     @objc func openDownloads(_ sender: Any?) { TransferModel.openDownloads() }
+    @objc func openSharingWorkspace(_ sender: Any?) { showWorkspace() }
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showPopover()
         return true
@@ -420,10 +464,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
     ) {
         DispatchQueue.main.async { [weak self] in
             switch response.actionIdentifier {
+            case "NearbyDrop.OpenAnnouncements":
+                self?.showWorkspace(.announcements)
             case TransferNotificationManager.showDownloadsAction:
                 TransferModel.openDownloads()
             case TransferNotificationManager.openAppAction, UNNotificationDefaultActionIdentifier:
-                self?.showPopover()
+                if response.notification.request.content.categoryIdentifier == "NearbyDrop.Announcements" {
+                    self?.showWorkspace(.announcements)
+                } else { self?.showPopover() }
             default:
                 break
             }
@@ -653,41 +701,71 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
                 guide: {},
                 privacy: {}
             )
-            .preferredColorScheme(ThemeManager.shared.resolvedTheme.colorScheme ?? .light)
             
             scenes.append((AnyView(view), CGSize(width: NearbyWindowMetrics.menuPopoverWidth,
                                                 height: MenuView.preferredHeight(for: fixture)), filename))
         }
         let settingsModel = TransferModel.makePreviewFixture(tab: .receive, state: .receiveReady)
-        let controller = SettingsWindowController(model: settingsModel, createWindow: false)
-        controller.selectedTab = .appearance
-        scenes.append((AnyView(SettingsView(model: settingsModel, controller: controller).preferredColorScheme(ThemeManager.shared.resolvedTheme.colorScheme ?? .light)),
-                       NearbyWindowMetrics.settingsContentSize, "appearance.jpg"))
+        scenes.append((AnyView(AppearanceSettingsPane().nearbyThemedWindow(usesContainerBackground: false)),
+                       SettingsTab.appearance.preferredSize, "appearance.jpg"))
 
         for step in 0..<7 {
             scenes.append((AnyView(OnboardingView(onFinish: {}, previewStep: step)), NearbyWindowMetrics.onboardingContentSize, "onboarding-\(step + 1).jpg"))
         }
-        scenes.append((AnyView(ConnectionDoctorView(model: settingsModel)), CGSize(width: 540, height: 560), "doctor.jpg"))
+        scenes.append((AnyView(ConnectionDoctorView(model: settingsModel)), CGSize(width: 560, height: 590), "doctor.jpg"))
         scenes.append((AnyView(ConnectionDoctorView(model: settingsModel)), CGSize(width: 440, height: 360), "doctor-compact.jpg"))
         scenes.append((AnyView(ConnectionDoctorView(model: settingsModel)), CGSize(width: 720, height: 700), "doctor-expanded.jpg"))
-        scenes.append((AnyView(TextSharingView(onShare: { _,_ in })), CGSize(width: 490, height: 430), "text-share.jpg"))
-        scenes.append((AnyView(ScreenshotSharingView(onShare: { _ in })), CGSize(width: 540, height: 300), "screenshot-share.jpg"))
+        scenes.append((AnyView(TextSharingView(onShare: { _,_ in })), CGSize(width: 460, height: 400), "text-share.jpg"))
+        scenes.append((AnyView(TextSharingView(onShare: { _,_ in }, embedded: true, onClose: {}).frame(width: NearbyWindowMetrics.menuPopoverWidth, height: 304)), CGSize(width: NearbyWindowMetrics.menuPopoverWidth, height: 304), "popover-text.jpg"))
+        scenes.append((AnyView(ScreenshotSharingView(onShare: { _ in })), CGSize(width: 460, height: 280), "screenshot-share.jpg"))
+        scenes.append((AnyView(ScreenshotSharingView(onShare: { _ in }, embedded: true, onClose: {}).frame(width: NearbyWindowMetrics.menuPopoverWidth, height: 334)), CGSize(width: NearbyWindowMetrics.menuPopoverWidth, height: 334), "popover-screenshot.jpg"))
+        let doctorPausedModel = TransferModel.makePreviewFixture(tab: .receive, state: .receivePaused)
+        scenes.append((AnyView(ConnectionDoctorView(model: doctorPausedModel, embedded: true, onClose: {}, onSelectQR: {}, onSelectUSB: {}).frame(width: NearbyWindowMetrics.menuPopoverWidth, height: 394)), CGSize(width: NearbyWindowMetrics.menuPopoverWidth, height: 394), "popover-doctor.jpg"))
+
+        let previewLibrary = WorkspaceLibrary(directory: FileManager.default.temporaryDirectory.appendingPathComponent("NearbyDrop-Preview-" + UUID().uuidString))
+        for section in WorkspaceSection.allCases {
+            let fixture = TransferModel.makePreviewFixture(tab: .send, state: section == .transfers ? .sendFailure : .empty)
+            let state = SharingWorkspaceState(); state.section = section
+            let view = SharingWorkspaceView(model: fixture, state: state, usb: fixture.usb, library: previewLibrary)
+            let slug = section.id.lowercased().replacingOccurrences(of: " ", with: "-")
+            scenes.append((AnyView(view), CGSize(width: 840, height: 560), "workspace-\(slug).jpg"))
+            scenes.append((AnyView(view), CGSize(width: 680, height: 460), "workspace-\(slug)-compact.jpg"))
+        }
 
         for (view, size, filename) in scenes {
             let width = size.width
             let height = size.height
-            let hostingView = NSHostingView(rootView: view.frame(width: width, height: height).background(ThemeManager.shared.windowSurface))
+            let surfaceBackground = ThemeManager.shared.palette?.background ?? Color(nsColor: .windowBackgroundColor)
+            let resolvedScheme = ThemeManager.shared.resolvedTheme.colorScheme
+            let isSystemDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+            let effectiveScheme: ColorScheme = resolvedScheme ?? (isSystemDark ? .dark : .light)
+            let targetAppearance = NSAppearance(named: effectiveScheme == .dark ? .darkAqua : .aqua)
+            let hostingView = NSHostingView(
+                rootView: view
+                    .frame(width: width, height: height)
+                    .environment(\.colorScheme, effectiveScheme)
+                    .preferredColorScheme(effectiveScheme)
+                    .background(surfaceBackground)
+            )
             hostingView.frame = NSRect(x: 0, y: 0, width: width, height: height)
-            
-            let window = NSWindow(
+
+            final class PreviewRenderWindow: NSWindow {
+                override var canBecomeKey: Bool { true }
+                override var canBecomeMain: Bool { true }
+            }
+            let window = PreviewRenderWindow(
                 contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                 styleMask: [.borderless],
                 backing: .buffered,
                 defer: false
             )
+            window.appearance = targetAppearance
             window.isOpaque = true
-            window.backgroundColor = NSColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1.0)
+            window.backgroundColor = .windowBackgroundColor
             window.contentView = hostingView
+            window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+            window.makeKeyAndOrderFront(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             window.layoutIfNeeded()
             hostingView.layoutSubtreeIfNeeded()
             
@@ -710,14 +788,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
             
             rep.size = NSSize(width: width, height: height)
             
-            NSGraphicsContext.saveGraphicsState()
-            if let context = NSGraphicsContext(bitmapImageRep: rep) {
-                NSGraphicsContext.current = context
-                context.imageInterpolation = .high
-                hostingView.displayIgnoringOpacity(hostingView.bounds, in: context)
-            }
-            NSGraphicsContext.restoreGraphicsState()
-            
+            hostingView.cacheDisplay(in: hostingView.bounds, to: rep)
+            window.orderOut(nil)
+
             if let jpegData = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.92]) {
                 let fileURL = outputDirectory.appendingPathComponent(filename)
                 try? jpegData.write(to: fileURL)
@@ -730,67 +803,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, MainAppDe
 
 struct TransferInfo { let device: RemoteDeviceInfo; let transfer: TransferMetadata }
 
-struct SonarWaveRing: View {
-    let delay: Double
-    let accent: Color
-    @State private var isAnimating = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Circle()
-            .stroke(accent.opacity(isAnimating ? 0.0 : 0.32), lineWidth: isAnimating ? 1.0 : 1.5)
-            .frame(width: 70, height: 70)
-            .scaleEffect(isAnimating ? 1.55 : 0.45)
-            .animation(
-                reduceMotion ? nil : Animation.easeOut(duration: 2.2)
-                    .repeatForever(autoreverses: false)
-                    .delay(delay),
-                value: isAnimating
-            )
-            .onAppear {
-                isAnimating = !reduceMotion
-            }
-            .onChange(of: reduceMotion) { _, value in isAnimating = !value }
-    }
-}
-
-struct RadarScanningView: View {
-    @ObservedObject var theme = ThemeManager.shared
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "dot.radiowaves.left.and.right")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(theme.presentationAccent)
-                .frame(width: 34, height: 34)
-                .background(theme.presentationAccent.opacity(0.10), in: Circle())
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Looking for devices")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-            }
-
-            Spacer(minLength: 4)
-            ProgressView()
-                .controlSize(.small)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .nearbyCardSurface(cornerRadius: 10)
-    }
-}
-
-private struct MenuBarUtilitySurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
-    }
-}
-
 struct MenuView: View {
+    private enum PopoverInlineTool {
+        case text
+        case screenshot
+        case doctor
+    }
+
     @ObservedObject var model: TransferModel
     let send: () -> Void
     let scan: () -> Void
@@ -798,34 +817,80 @@ struct MenuView: View {
     var guide: (() -> Void)? = nil
     var privacy: (() -> Void)? = nil
     @ObservedObject private var theme = ThemeManager.shared
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDragging = false
-    @State private var showingText = false
-    @State private var showingScreenshot = false
+    @State private var inlineTool: PopoverInlineTool? = nil
     @State private var showingClearHistoryConfirmation = false
     @ObservedObject private var favorites = FavoriteRecipients.shared
 
     static func preferredHeight(for model: TransferModel) -> CGFloat {
-        switch model.tab {
-        case .send:
-            if model.choosingRecipient { return 580 }
-            if model.showingQR || model.sending || model.error != nil { return 560 }
-            return model.urls.isEmpty ? 500 : 560
-        case .receive:
-            if !model.incoming.isEmpty { return 580 }
-            if model.qrStatus != .idle || model.lastCompletedTransfer != nil || model.lastTransferError != nil { return 560 }
-            return 500
-        case .history:
-            return min(560, 355 + CGFloat(min(model.history.count, 4)) * 48)
-        case .usb:
-            if model.usb.transferring || model.usb.lastDownloadedURL != nil || model.usb.error != nil { return 560 }
-            return model.usb.deviceName.isEmpty ? 500 : 540
+        let chrome: CGFloat = 136
+        let content: CGFloat
+        if model.scanning {
+            content = 324
+        } else {
+            switch model.tab {
+            case .send:
+                if model.sending {
+                    let stagedRows = CGFloat(min(model.urls.count, 4)) * 46
+                    content = min(stagedRows + 286, 440)
+                } else if model.outgoingPhase == .failed || model.error != nil {
+                    content = 380
+                } else if model.showingQR {
+                    content = 330
+                } else if model.urls.isEmpty {
+                    content = model.selectionNotice == nil ? 248 : 280
+                } else if model.choosingRecipient {
+                    if model.devices.isEmpty {
+                        content = 264
+                    } else {
+                        let listRows = min(CGFloat(model.devices.count) * 52 + 12, 220)
+                        content = listRows + 114
+                    }
+                } else {
+                    let stagedRows = CGFloat(min(model.urls.count, 4)) * 46
+                    content = min(stagedRows + 204, 396)
+                }
+            case .receive:
+                if model.qrStatus != .idle {
+                    content = 320
+                } else if !model.incoming.isEmpty {
+                    content = min(CGFloat(model.incoming.count) * 260 + 50, 390)
+                } else if model.lastTransferError != nil {
+                    content = 380
+                } else if model.lastCompletedTransfer != nil {
+                    content = 310
+                } else if model.receivingPaused {
+                    content = 248
+                } else {
+                    content = 268
+                }
+            case .history:
+                content = model.history.isEmpty ? 236 : 374
+            case .usb:
+                if model.usb.transferring || model.usb.lastDownloadedURL != nil || model.usb.error != nil {
+                    content = 420
+                } else if model.usb.deviceName.isEmpty {
+                    content = 252
+                } else {
+                    content = 434
+                }
+            }
         }
+        return chrome + content
     }
 
     private var preferredHeight: CGFloat {
-        Self.preferredHeight(for: model)
+        switch inlineTool {
+        case .text: return 440
+        case .screenshot: return 470
+        case .doctor: return 530
+        case nil: return Self.preferredHeight(for: model)
+        }
+    }
+
+    private var primaryTint: Color {
+        theme.isCustom ? theme.buttonFill : theme.presentationAccent
     }
 
     var body: some View {
@@ -835,17 +900,16 @@ struct MenuView: View {
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
-                    .frame(width: 40, height: 40)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(width: 32, height: 32)
+                    .clipShape(.rect(cornerRadius: 8))
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Nearby Drop")
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.primary)
+                        .font(.headline)
                     Text(model.deviceName)
-                        .font(NearbyTypography.supporting)
-                        .foregroundStyle(theme.secondaryText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(model.deviceName)
@@ -854,51 +918,71 @@ struct MenuView: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 5) {
-                    Circle().fill(statusColor).frame(width: 6, height: 6)
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 7, height: 7)
                     Text(statusLabel)
-                        .font(NearbyTypography.emphasizedMetadata)
-                        .foregroundStyle(theme.secondaryText)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
             }
-            .padding(.horizontal, 13)
-            .padding(.top, 9)
-            .padding(.bottom, 7)
+            .padding(.horizontal, NearbyWindowMetrics.popoverPadding)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
             .background {
                 if theme.isCustom { NearbyThemeArtwork(appearance: theme.resolvedTheme) }
             }
 
-            HStack(spacing: 4) {
+            Picker("View", selection: $model.tab) {
                 ForEach(TransferModel.Tab.allCases, id: \.self) { tab in
-                    let isSelected = model.tab == tab
-                    Button {
-                        model.tab = tab
-                    } label: {
-                        Text(tab.rawValue)
-                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(theme.isCustom ? theme.navigationText(selected: isSelected) : (isSelected && colorScheme == .dark ? Color(nsColor: .alternateSelectedControlTextColor) : theme.navigationText(selected: isSelected)))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(isSelected ? (theme.isCustom ? theme.presentationAccent.opacity(0.22) : (colorScheme == .dark ? Color(nsColor: .selectedContentBackgroundColor) : theme.presentationAccent.opacity(0.16))) : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(isSelected ? Color.primary.opacity(0.10) : Color.clear, lineWidth: 1))
-                            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .nearbyCardFocus()
-                    .help(tab.rawValue)
-                    .accessibilityLabel("\(tab.rawValue) tab")
-                    .accessibilityValue(isSelected ? "Selected" : "Not selected")
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    Text(tab.rawValue).tag(tab)
                 }
             }
+            .pickerStyle(.segmented)
+            .tint(primaryTint)
+            .labelsHidden()
+            .padding(.horizontal, NearbyWindowMetrics.popoverPadding)
+            .padding(.bottom, 12)
 
-            .padding(.horizontal, 13)
-            .padding(.bottom, 7)
             Divider()
 
-            // Tab Content
             Group {
-                if model.scanning {
+                if let inlineTool {
+                    switch inlineTool {
+                    case .text:
+                        TextSharingView(
+                            onShare: { text, isLink in
+                                try model.stageSharedContent(ExplicitShareContent.data(text, isLink: isLink), name: isLink ? "Shared link.txt" : "Shared text.txt")
+                            },
+                            embedded: true,
+                            onClose: { self.inlineTool = nil }
+                        )
+                    case .screenshot:
+                        ScreenshotSharingView(
+                            onShare: { data in
+                                try model.stageSharedContent(data, name: "Screenshot.png")
+                            },
+                            embedded: true,
+                            onClose: { self.inlineTool = nil }
+                        )
+                    case .doctor:
+                        ConnectionDoctorView(
+                            model: model,
+                            embedded: true,
+                            onClose: { self.inlineTool = nil },
+                            onSelectQR: {
+                                self.inlineTool = nil
+                                model.tab = .receive
+                                model.scanning = true
+                            },
+                            onSelectUSB: {
+                                self.inlineTool = nil
+                                model.tab = .usb
+                            }
+                        )
+                    }
+                } else if model.scanning {
 #if DEBUG
                     QRScannerView(
                         onCode: model.scan,
@@ -916,45 +1000,71 @@ struct MenuView: View {
                     case .send: sendView
                     case .receive: receiveView
                     case .history: historyView
-                    case .usb: USBView(usb: model.usb, files: model.urls, chooseFiles: model.chooseFiles, horizontalPadding: 14, bottomPadding: 8)
+                    case .usb:
+                        USBView(
+                            usb: model.usb,
+                            files: model.urls,
+                            chooseFiles: model.chooseFiles,
+                            horizontalPadding: NearbyWindowMetrics.popoverPadding,
+                            topPadding: NearbyWindowMetrics.popoverPadding,
+                            bottomPadding: NearbyWindowMetrics.popoverPadding
+                        )
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.tab)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.scanning)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: inlineTool)
             .transaction { if reduceMotion { $0.animation = nil } }
 
             Divider()
-            HStack(spacing: 8) {
+
+            HStack(spacing: 10) {
+                Button {
+                    (NSApp.delegate as? AppDelegate)?.showWorkspace()
+                } label: {
+                    Label("Workspace", systemImage: "sidebar.left")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
                 Button(action: TransferModel.openDownloads) {
                     Label("Downloads", systemImage: "folder")
                 }
-                .buttonStyle(.nearbyCompactQuiet)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
                 .help("Open Downloads: \(model.downloadDirectoryDisplayPath)")
 
-                if let settings = settings {
+                if let settings {
                     Button(action: settings) {
                         Label("Settings", systemImage: "gearshape")
                     }
-                    .buttonStyle(.nearbyCompactQuiet)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Settings…")
                 }
 
                 Spacer(minLength: 0)
 
                 Menu {
-                    Button("Connection Doctor…") { (NSApp.delegate as? AppDelegate)?.showConnectionDoctor() }
+                    Button("Projects…") { (NSApp.delegate as? AppDelegate)?.showWorkspace(.projects) }
+                    Button("Transfer Recipes…") { (NSApp.delegate as? AppDelegate)?.showWorkspace(.recipes) }
+                    Button("Announcements…") { (NSApp.delegate as? AppDelegate)?.showWorkspace(.announcements) }
+                    Divider()
+                    Button("Connection Doctor…") { inlineTool = .doctor }
                     Button("Export Diagnostic Report…") { (NSApp.delegate as? AppDelegate)?.openDiagnosticReport(nil) }
-                    Button("Send Text or Link…") { showingText = true }
-                    Button("Screenshot to Device…") { showingScreenshot = true }
+                    Button("Send Text or Link…") { inlineTool = .text }
+                    Button("Screenshot to Device…") { inlineTool = .screenshot }
                     Divider()
                     Button("Change Download Location…") { model.chooseDownloadDirectory() }
                     Divider()
-                    if let guide = guide {
+                    if let guide {
                         Button("Quick Start Guide…", action: guide)
                     }
-                    if let privacy = privacy {
+                    if let privacy {
                         Button("Privacy & Security Policy…", action: privacy)
                     }
                     Button("Check for Updates…") {
@@ -965,40 +1075,31 @@ struct MenuView: View {
                     Divider()
                     Button("Quit Nearby Drop") { NSApp.terminate(nil) }
                 } label: {
-                    Label("More", systemImage: "ellipsis")
+                    Label("More", systemImage: "ellipsis.circle")
                 }
                 .menuStyle(.borderlessButton)
-                .buttonStyle(.nearbyCompactQuiet)
-                .background(
-                    Color.primary.opacity(colorScheme == .dark ? 0.075 : 0.045),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.07), lineWidth: 1)
-                )
+                .fixedSize()
                 .accessibilityLabel("More Nearby Drop options")
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, NearbyWindowMetrics.popoverPadding)
             .padding(.vertical, 10)
         }
         .frame(width: NearbyWindowMetrics.menuPopoverWidth, height: preferredHeight)
-        .nearbyThemedWindow()
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onChange(of: showingText || showingScreenshot || showingClearHistoryConfirmation) { _, active in model.isShowingUtilitySheet = active }
+        .nearbyThemedWindow(usesContainerBackground: false)
+        .onChange(of: model.tab) { _, _ in
+            inlineTool = nil
+        }
+        .onChange(of: model.scanning) { _, scanning in
+            if scanning { inlineTool = nil }
+        }
+        .onChange(of: inlineTool != nil || showingClearHistoryConfirmation) { _, active in
+            model.isShowingUtilitySheet = active
+        }
         .alert("Clear Transfer History?", isPresented: $showingClearHistoryConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Clear History", role: .destructive) { model.clearHistory() }
         } message: {
             Text("This removes the transfer list from this Mac. Your files stay in place.")
-        }
-        .sheet(isPresented: $showingText) {
-            TextSharingView { text, isLink in
-                try model.stageSharedContent(ExplicitShareContent.data(text, isLink: isLink), name: isLink ? "Shared link.txt" : "Shared text.txt")
-            }
-        }
-        .sheet(isPresented: $showingScreenshot) {
-            ScreenshotSharingView { data in try model.stageSharedContent(data, name: "Screenshot.png") }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDragging) { providers in
             guard !model.sending, !model.usb.busy, !model.isShowingUtilitySheet else { return false }
@@ -1009,7 +1110,7 @@ struct MenuView: View {
                 group.enter()
                 if provider.canLoadObject(ofClass: URL.self) {
                     _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                        if let url = url {
+                        if let url {
                             lock.lock(); loadedURLs.append(url); lock.unlock()
                         }
                         group.leave()
@@ -1034,105 +1135,114 @@ struct MenuView: View {
             }
             return true
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(theme.presentationAccent, lineWidth: isDragging ? 2 : 0)
-        )
+        .overlay {
+            if isDragging {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
         .onChange(of: preferredHeight) { _, height in
             (NSApp.delegate as? AppDelegate)?.resizePopover(to: height)
         }
-        .animation(.easeInOut(duration: 0.18), value: preferredHeight)
     }
 
     // MARK: - Send View
     private var stagedFilesCard: some View {
         let files = Array(zip(model.urls, model.displayNames).enumerated()).prefix(4)
-        return VStack(spacing: 0) {
-            ForEach(Array(files), id: \.offset) { indexed in
-                let index = indexed.offset
-                let url = indexed.element.0
-                let name = indexed.element.1
-                HStack(spacing: 9) {
-                    Image(systemName: "doc")
-                        .font(.system(size: 15))
-                        .foregroundStyle(theme.presentationAccent)
-                        .frame(width: 32, height: 34)
-                        .background(theme.presentationAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(name)
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(fileSubtitle(for: index, url: url))
-                            .font(.system(size: 10))
-                            .foregroundStyle(theme.secondaryText)
+        return GroupBox {
+            VStack(spacing: 0) {
+                ForEach(Array(files), id: \.offset) { indexed in
+                    let index = indexed.offset
+                    let url = indexed.element.0
+                    let name = indexed.element.1
+                    HStack(spacing: 9) {
+                        Image(nsImage: filePreviewIcon(for: url))
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 24, height: 24)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name)
+                                .font(.callout.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(fileSubtitle(for: index, url: url))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            model.setFiles(model.urls.enumerated().filter { $0.offset != index }.map(\.element))
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Remove \(name)")
+                        .accessibilityLabel("Remove \(name)")
                     }
-                    Spacer(minLength: 4)
-                    Button {
-                        model.setFiles(model.urls.enumerated().filter { $0.offset != index }.map(\.element))
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                    .buttonStyle(.nearbyCompactDestructive)
-                    .help("Remove \(name)")
-                    .accessibilityLabel("Remove \(name)")
+                    .padding(.vertical, 5)
+                    if index < files.count - 1 { Divider() }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                if index < files.count - 1 { Divider().padding(.leading, 50) }
+                if model.urls.count > 4 {
+                    Divider()
+                    Text("and \(model.urls.count - 4) more files")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
+                }
             }
-            if model.urls.count > 4 {
-                Text("and \(model.urls.count - 4) more files")
-                    .font(.system(size: 10))
-                    .foregroundStyle(theme.secondaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(9)
-            }
+            .padding(4)
         }
-        .nearbyControlSurface(cornerRadius: 11)
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+    }
+
+    private func filePreviewIcon(for url: URL) -> NSImage {
+        if FileManager.default.fileExists(atPath: url.path) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        if !url.pathExtension.isEmpty, let type = UTType(filenameExtension: url.pathExtension) {
+            return NSWorkspace.shared.icon(for: type)
+        }
+        return NSWorkspace.shared.icon(for: .data)
     }
 
     private func fileSubtitle(for index: Int, url: URL) -> String {
-        let type: String
-        switch url.pathExtension.lowercased() {
-        case "zip": type = "ZIP archive"
-        case "pdf": type = "PDF document"
-        case "jpg", "jpeg": type = "JPEG image"
-        case "png": type = "PNG image"
-        case "mp4", "mov": type = "Video"
-        default: type = url.pathExtension.uppercased().isEmpty ? "File" : "\(url.pathExtension.uppercased()) file"
+        if model.selectedFileSizes.indices.contains(index) {
+            return TransferModel.formatBytes(model.selectedFileSizes[index])
         }
-        let size = model.selectedFileSizes.indices.contains(index)
-            ? TransferModel.formatBytes(model.selectedFileSizes[index])
-            : nil
-        return [size, type].compactMap { $0 }.joined(separator: " · ")
+        return "File"
     }
 
     private var sendView: some View {
-        ScrollView(showsIndicators: false) {
-            Group {
-                if model.sending {
+        Group {
+            if model.sending {
+                CenteredScrollView(alignment: .top, padding: NearbyWindowMetrics.popoverPadding) {
                     outgoingProgressView
-                } else if model.outgoingPhase == .failed || model.error != nil {
+                }
+            } else if model.outgoingPhase == .failed || model.error != nil {
+                CenteredScrollView(alignment: .top, padding: NearbyWindowMetrics.popoverPadding) {
                     outgoingFailureView
-                } else if model.showingQR {
+                }
+            } else if model.showingQR {
+                CenteredScrollView(alignment: .center, padding: NearbyWindowMetrics.popoverPadding) {
                     pairingQRView
-                } else if model.urls.isEmpty {
-                    sendLandingView
-                } else if model.choosingRecipient {
-                    recipientPickerView
-                } else {
+                }
+            } else if model.urls.isEmpty {
+                sendLandingView
+                    .padding(NearbyWindowMetrics.popoverPadding)
+            } else if model.choosingRecipient {
+                recipientPickerView
+                    .padding(NearbyWindowMetrics.popoverPadding)
+            } else {
+                CenteredScrollView(alignment: .top, padding: NearbyWindowMetrics.popoverPadding) {
                     readyToSendView
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.urls.isEmpty)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.sending)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.showingQR)
@@ -1140,257 +1250,416 @@ struct MenuView: View {
     }
 
     private var sendLandingView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Send files")
-                .font(NearbyTypography.screenTitle)
-            HStack {
-                Button("Text or Link…") { showingText = true }.buttonStyle(.nearbyCompactSecondary)
-                Button("Screenshot…") { showingScreenshot = true }.buttonStyle(.nearbyCompactSecondary)
-            }
-
-            VStack(spacing: 9) {
-                Image(systemName: "doc")
-                    .font(.system(size: 22, weight: .regular))
-                    .foregroundStyle(theme.presentationAccent)
-                    .accessibilityHidden(true)
-                Button(action: model.chooseFiles) {
-                    Label("Choose files…", systemImage: "plus")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(minWidth: 120)
+        VStack(alignment: .leading, spacing: 12) {
+            GroupBox {
+                ContentUnavailableView {
+                    Label("Send Files", systemImage: "arrow.up.doc")
+                } actions: {
+                    Button(action: model.chooseFiles) {
+                        Label("Choose Files…", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(primaryTint)
+                    .controlSize(.large)
                 }
-                .buttonStyle(.nearbyPrimary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 140)
-            .nearbyControlSurface(cornerRadius: 11)
-            .overlay {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(theme.presentationAccent.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 8) {
+                Button {
+                    inlineTool = .text
+                } label: {
+                    Label("Text or Link…", systemImage: "text.quote")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .labelStyle(.titleAndIcon)
+
+                Button {
+                    inlineTool = .screenshot
+                } label: {
+                    Label("Screenshot…", systemImage: "camera.viewfinder")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .labelStyle(.titleAndIcon)
             }
 
             if let notice = model.selectionNotice {
                 Label(notice, systemImage: "info.circle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(theme.secondaryText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var readyToSendView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Ready to send")
-                    .font(NearbyTypography.screenTitle)
-                Text("\(model.urls.count) files · \(TransferModel.formatBytes(model.totalBytes)) total")
-                    .font(NearbyTypography.supporting)
-                    .foregroundStyle(theme.secondaryText)
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Ready to Send")
+                    .font(.title3.weight(.semibold))
+                Text("\(model.urls.count) files · \(TransferModel.formatBytes(model.totalBytes))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
+
             stagedFilesCard
+
             HStack {
-                Button(action: model.addFiles) { Label("Add files", systemImage: "plus") }
-                    .buttonStyle(.nearbyCompactSecondary)
+                Button(action: model.addFiles) {
+                    Label("Add Files…", systemImage: "plus")
+                }
+                .buttonStyle(.bordered)
                 Spacer()
-                Button("Change files…", action: model.chooseFiles)
-                    .buttonStyle(.nearbyCompactSecondary)
+                Button("Change Files…", action: model.chooseFiles)
+                    .buttonStyle(.bordered)
             }
+
+            Spacer(minLength: 0)
+
             Button {
                 model.choosingRecipient = true
                 model.startSendingDiscovery()
             } label: {
-                Text("Choose receiver").frame(maxWidth: .infinity)
+                Text("Choose Receiver")
+                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.nearbyPrimary)
+            .buttonStyle(.borderedProminent)
+            .tint(primaryTint)
+            .controlSize(.large)
         }
     }
 
     private var recipientPickerView: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Choose a receiver")
-                    .font(NearbyTypography.screenTitle)
-                Text("\(model.urls.count) files · \(TransferModel.formatBytes(model.totalBytes)) ready to send")
-                    .font(NearbyTypography.supporting)
-                    .foregroundStyle(theme.secondaryText)
-            }
-
-            ForEach(Array(favorites.items.filter { hint in
-                !model.devices.contains { hint.matches(name: $0.name, category: FavoriteRecipients.category($0)) }
-            }.prefix(3))) { hint in
-                HStack {
-                    Image(systemName: "star").foregroundStyle(theme.presentationAccent)
-                    Text(hint.name).lineLimit(1)
-                    Spacer()
-                    Text("Not nearby").font(NearbyTypography.supporting).foregroundStyle(theme.secondaryText)
-                    Button { favorites.remove(hint.id) } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.nearbyCompactQuiet).accessibilityLabel("Remove \(hint.name) from favorites")
-                }.font(NearbyTypography.supporting)
-            }
-            if !favorites.items.isEmpty {
-                Text("Favorites match advertised names and types. Confirm the recipient; they do not authenticate devices.")
-                    .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
-            }
-            if model.devices.isEmpty {
-                Spacer(minLength: 0)
-                VStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.regular)
-                        .frame(width: 52, height: 52)
-                        .background(theme.presentationAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    Text("Looking nearby…").font(NearbyTypography.prominentBody)
-                    Button("Fix Connection") { (NSApp.delegate as? AppDelegate)?.showConnectionDoctor() }.buttonStyle(.nearbySecondary)
-                }
-                .frame(maxWidth: .infinity)
-                Spacer(minLength: 0)
-                HStack(spacing: 8) {
-                    Button("Cancel search", role: .cancel) {
-                        model.stopSendingDiscovery()
-                        model.choosingRecipient = false
-                    }
-                    .buttonStyle(.nearbyFullWidthSecondary)
-
-                    Button(action: model.showQR) {
-                        Label("Create pairing QR", systemImage: "qrcode")
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.9)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.nearbyFullWidthSecondary)
-                }
-                .frame(maxWidth: .infinity)
-            } else {
-                ForEach(model.devices.sorted { a, b in
-                    if favorites.contains(a) != favorites.contains(b) { return favorites.contains(a) }
-                    return a.name.localizedStandardCompare(b.name) == .orderedAscending
-                }, id: \.id) { device in
-                    HStack(spacing: 8) {
-                        Button { model.send(to: device) } label: {
-                            HStack(spacing: 9) {
-                                Image(systemName: device.type == .computer ? "laptopcomputer" : "iphone")
-                                    .font(.system(size: 18)).foregroundStyle(theme.presentationAccent).frame(width: 34)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(device.name).font(NearbyTypography.prominentBody).foregroundStyle(theme.primaryText)
-                                    Text(FavoriteRecipients.category(device)).font(NearbyTypography.supporting).foregroundStyle(theme.secondaryText)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").foregroundStyle(theme.secondaryText)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        Button { favorites.toggle(device) } label: {
-                            Image(systemName: favorites.contains(device) ? "star.fill" : "star")
-                                .foregroundStyle(theme.presentationAccent)
-                        }.buttonStyle(.nearbyCompactQuiet)
-                            .accessibilityLabel(favorites.contains(device) ? "Remove \(device.name) from favorites" : "Favorite \(device.name)")
-                    }.padding(10).nearbyCardSurface(cornerRadius: 11)
-                }
-                HStack {
-                    Text("\(model.devices.count) devices nearby").font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
-                    Spacer()
-                    Button("Refresh") {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Choose a Receiver")
+                    .font(.title3.weight(.semibold))
+                Spacer()
+                if !model.devices.isEmpty {
+                    Button {
                         model.stopSendingDiscovery()
                         model.startSendingDiscovery()
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.nearbyCompactQuiet)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Refresh nearby devices")
                 }
-                Button(action: model.showQR) {
-                    Label("Create pairing QR", systemImage: "qrcode").frame(maxWidth: .infinity)
+            }
+
+            let offlineFavorites = favorites.items.filter { hint in
+                !model.devices.contains { hint.matches(name: $0.name, category: FavoriteRecipients.category($0)) }
+            }
+            if !offlineFavorites.isEmpty {
+                GroupBox {
+                    VStack(spacing: 4) {
+                        ForEach(Array(offlineFavorites.prefix(3))) { hint in
+                            HStack {
+                                Label(hint.name, systemImage: "star")
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("Not nearby")
+                                    .foregroundStyle(.secondary)
+                                Button { favorites.remove(hint.id) } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Remove \(hint.name) from favorites")
+                            }
+                            .font(.caption)
+                        }
+                    }
                 }
-                .buttonStyle(.nearbySecondary)
+            }
+
+            if model.devices.isEmpty {
+                ContentUnavailableView {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text("Looking Nearby…")
+                    }
+                } actions: {
+                    Button("Fix Connection…") {
+                        inlineTool = .doctor
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                HStack(spacing: 8) {
+                    Button(role: .cancel) {
+                        model.stopSendingDiscovery()
+                        model.choosingRecipient = false
+                    } label: {
+                        Text("Cancel")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+
+                    Button(action: model.showQR) {
+                        Label("Pairing QR…", systemImage: "qrcode")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+            } else {
+                let sortedDevices = model.devices.sorted { a, b in
+                    if favorites.contains(a) != favorites.contains(b) { return favorites.contains(a) }
+                    return a.name.localizedStandardCompare(b.name) == .orderedAscending
+                }
+                GroupBox {
+                    let deviceRows = VStack(spacing: 0) {
+                        ForEach(Array(sortedDevices.enumerated()), id: \.element.id) { index, device in
+                            HStack(spacing: 10) {
+                                Button {
+                                    model.send(to: device)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: device.type == .computer ? "laptopcomputer" : device.type == .tablet ? "ipad" : "iphone")
+                                            .font(.title3)
+                                            .foregroundStyle(theme.presentationAccent)
+                                            .frame(width: 28)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(device.name)
+                                                .font(.body.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text(FavoriteRecipients.category(device))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button { favorites.toggle(device) } label: {
+                                    Image(systemName: favorites.contains(device) ? "star.fill" : "star")
+                                        .foregroundStyle(favorites.contains(device) ? .yellow : .secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel(favorites.contains(device) ? "Remove \(device.name) from favorites" : "Favorite \(device.name)")
+                            }
+                            .padding(.vertical, 6)
+                            if index < sortedDevices.count - 1 { Divider() }
+                        }
+                    }
+                    .padding(4)
+
+                    if sortedDevices.count > 4 {
+                        ScrollView(showsIndicators: false) {
+                            deviceRows
+                        }
+                        .frame(height: 216)
+                    } else {
+                        deviceRows
+                    }
+                }
+                Spacer(minLength: 0)
+
+                HStack(spacing: 8) {
+                    Button(role: .cancel) {
+                        model.stopSendingDiscovery()
+                        model.choosingRecipient = false
+                    } label: {
+                        Text("Back")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+
+                    Button(action: model.showQR) {
+                        Label("Create Pairing QR", systemImage: "qrcode")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var pairingQRView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Pair with a QR code").font(NearbyTypography.screenTitle)
+        VStack(spacing: 12) {
+            Text("Pair with a QR Code")
+                .font(.title3.weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 0)
             if let image = model.qrImage {
                 Image(nsImage: image)
                     .interpolation(.none)
                     .resizable()
-                    .frame(width: 138, height: 138)
-                    .frame(maxWidth: .infinity)
+                    .frame(width: 152, height: 152)
+                    .padding(12)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
-                Image(systemName: "qrcode").font(.system(size: 100, weight: .light)).frame(maxWidth: .infinity)
+                Image(systemName: "qrcode")
+                    .font(.system(size: 100, weight: .light))
+                    .foregroundStyle(.secondary)
             }
             Text(model.qrTransferStatus)
-                .font(.system(size: 10)).foregroundStyle(theme.secondaryText).frame(maxWidth: .infinity)
+                .font(.callout)
+                .foregroundStyle(.secondary)
             Spacer(minLength: 0)
-            Button("Cancel pairing", role: .cancel, action: model.dismissQR)
-                .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
+            Button(role: .cancel, action: model.dismissQR) {
+                Text("Cancel Pairing")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
         }
     }
 
     private var outgoingProgressView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Sending to \(model.recipient)").font(NearbyTypography.screenTitle)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sending to \(model.recipient)")
+                .font(.title3.weight(.semibold))
             stagedFilesCard
-            HStack {
-                Text("\(Int(model.progress * 100))%")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                Spacer()
-                Text("\(TransferModel.formatBytes(Int64(Double(model.totalBytes) * model.progress))) of \(TransferModel.formatBytes(model.totalBytes))")
-                    .font(.system(size: 10)).foregroundStyle(theme.secondaryText)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("\(Int(model.progress * 100))%")
+                            .font(.callout.weight(.semibold))
+                            .monospacedDigit()
+                        Spacer()
+                        Text("\(TransferModel.formatBytes(Int64(Double(model.totalBytes) * model.progress))) of \(TransferModel.formatBytes(model.totalBytes))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    ProgressView(value: model.progress)
+                        .progressViewStyle(.linear)
+                        .tint(theme.presentationAccent)
+                    let details = [model.transferSpeed, model.timeRemaining].filter { !$0.isEmpty }.joined(separator: " · ")
+                    if !details.isEmpty {
+                        Text(details)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    if !model.sendMessage.isEmpty {
+                        Text(model.sendMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
-            ProgressView(value: model.progress).tint(theme.presentationAccent)
-            Text([model.transferSpeed, model.timeRemaining].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.system(size: 11)).foregroundStyle(theme.secondaryText)
-            if !model.sendMessage.isEmpty { Text(model.sendMessage).font(.system(size: 10)).foregroundStyle(theme.secondaryText) }
             Spacer(minLength: 0)
-            Button("Cancel transfer", role: .cancel, action: model.cancelSend)
-                .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
+            Button(role: .cancel, action: model.cancelSend) {
+                Text("Cancel Transfer")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
         }
     }
 
     private var outgoingFailureView: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 10) {
-                Image(systemName: "wifi.slash")
-                    .font(.system(size: 18)).foregroundStyle(theme.errorColor)
-                    .frame(width: 48, height: 48)
-                    .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Connection lost").font(.system(size: 17, weight: .semibold, design: .rounded))
-                    Text(model.error ?? "The transfer stopped before all files were sent.")
-                        .font(.system(size: 10)).foregroundStyle(theme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 12) {
+            GroupBox {
+                HStack(spacing: 12) {
+                    Image(systemName: model.recoveryAdvice.symbol)
+                        .font(.title2)
+                        .foregroundStyle(theme.errorColor)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(model.recoveryAdvice.title).font(.headline)
+                        Text(model.recoveryAdvice.detail)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            stagedFilesCard
+
+            if let error = model.error {
+                DisclosureGroup("Technical Details") {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            stagedFilesCard
+
+            if model.recoveryAdvice.reviewFiles {
+                Button(action: model.reviewFailedSelection) {
+                    Text("Refresh and Review Files")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(primaryTint)
+                .controlSize(.large)
+            }
+
+            Spacer(minLength: 0)
+
             HStack(spacing: 8) {
-                Button("Choose another device") {
+                Button {
                     model.error = nil
                     model.choosingRecipient = true
                     model.startSendingDiscovery()
+                } label: {
+                    Text("Choose Another Device")
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
-                Button("Retry", action: model.retryFailedOutgoing)
-                    .buttonStyle(.nearbyFullWidthPrimary)
-                    .frame(maxWidth: .infinity)
-                    .disabled(!model.canRetryFailedOutgoing || !model.retryPeerIsNearby)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+
+                Button(action: model.retryFailedOutgoing) {
+                    Text("Retry")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(primaryTint)
+                .controlSize(.large)
+                .disabled(!model.canRetryFailedOutgoing || !model.retryPeerIsNearby)
             }
-            .frame(maxWidth: .infinity)
         }
     }
 
     // MARK: - Receive View
     private var receiveView: some View {
-        VStack(spacing: 9) {
+        VStack(spacing: 10) {
+            if let project = model.activeProject {
+                Label("Project: \(project.name)", systemImage: "folder.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help("Approved incoming files are saved to \(model.downloadDirectoryDisplayPath)")
+            }
+
             let hasTransfer = !model.incoming.isEmpty || model.lastCompletedTransfer != nil || model.lastTransferError != nil
             if !hasTransfer && model.qrStatus == .idle && !model.receivingPaused {
-                HStack(spacing: 8) {
-                    Label("Receiving is on", systemImage: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.presentationAccent)
-                    Spacer()
-                    Button("Pause receiving") { model.setReceivingPaused(true) }
-                        .buttonStyle(.nearbyCompactSecondary)
+                GroupBox {
+                    LabeledContent {
+                        Button("Pause") { model.setReceivingPaused(true) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } label: {
+                        Label("Receiving is On", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(theme.presentationAccent)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .nearbyCardSurface(cornerRadius: 10)
             }
 
             Group {
@@ -1398,7 +1667,7 @@ struct MenuView: View {
                     qrReceiveStatusView
                 } else if !model.incoming.isEmpty {
                     ScrollView(showsIndicators: false) {
-                        VStack(spacing: 8) {
+                        VStack(spacing: 10) {
                             ForEach(model.incoming.keys.sorted(), id: \.self) { id in
                                 if let item = model.incoming[id] {
                                     if model.accepted.contains(id) {
@@ -1409,7 +1678,6 @@ struct MenuView: View {
                                 }
                             }
                         }
-                        .padding(.vertical, 2)
                     }
                 } else if let completed = model.lastCompletedTransfer {
                     TransferCompletionCard(completed: completed, model: model)
@@ -1423,283 +1691,360 @@ struct MenuView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 9)
-        .padding(.bottom, 8)
+        .padding(NearbyWindowMetrics.popoverPadding)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.receivingPaused)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.lastCompletedTransfer == nil)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.incoming.isEmpty)
     }
 
     private var readyReceiveView: some View {
-            VStack(spacing: 10) {
-            Spacer(minLength: 2)
-            Image(systemName: "arrow.down.circle")
-                .font(.system(size: 36, weight: .regular))
-                .foregroundStyle(theme.presentationAccent)
-                .accessibilityHidden(true)
-            Text("Ready to receive")
-                .font(.system(size: 17, weight: .semibold))
+        ContentUnavailableView {
+            Label("Ready to Receive", systemImage: "arrow.down.circle")
+        } actions: {
             Button(action: scan) {
-                Label("Scan a pairing QR", systemImage: "qrcode.viewfinder")
-                    .frame(minWidth: 155)
+                Label("Scan Pairing QR…", systemImage: "qrcode.viewfinder")
             }
-            .buttonStyle(.nearbyPrimary)
+            .buttonStyle(.borderedProminent)
+            .tint(primaryTint)
+            .controlSize(.large)
             .disabled(model.receivingPaused)
-            Button("Fix Connection") { (NSApp.delegate as? AppDelegate)?.showConnectionDoctor() }.buttonStyle(.nearbyQuiet)
-            Spacer(minLength: 2)
+
+            Button("Fix Connection…") {
+                inlineTool = .doctor
+            }
+            .buttonStyle(.borderless)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var pausedReceiveView: some View {
-        VStack(spacing: 10) {
-            Spacer(minLength: 2)
-            Image(systemName: "moon.zzz")
-                .font(.system(size: 31, weight: .regular))
-                .foregroundStyle(theme.presentationAccent)
-                .frame(width: 58, height: 58)
-                .background(theme.presentationAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            Text("Receiving is paused")
-                .font(.system(size: 17, weight: .semibold))
-            Button("Resume receiving") { model.setReceivingPaused(false) }
-                .buttonStyle(.nearbyFullWidthPrimary)
-                .frame(maxWidth: .infinity)
-            Spacer(minLength: 2)
+        ContentUnavailableView {
+            Label("Receiving Is Paused", systemImage: "pause.circle")
+        } actions: {
+            Button("Resume Receiving") {
+                model.setReceivingPaused(false)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(primaryTint)
+            .controlSize(.large)
         }
-        .padding(.horizontal, 3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func incomingApprovalCard(id: String, item: TransferInfo) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("\(item.device.name) wants to share")
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(1)
-                Text(item.device.type == .computer ? "Windows" : "Android")
-                    .font(.system(size: 10))
-                    .foregroundStyle(theme.secondaryText)
-            }
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(item.device.name) wants to share")
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text(item.device.type == .computer ? "Windows" : "Android")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
-            if !item.transfer.files.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(item.transfer.files.prefix(3).enumerated()), id: \.offset) { index, file in
-                        HStack(spacing: 8) {
-                            Image(systemName: "doc")
-                                .font(.system(size: 13))
-                                .foregroundStyle(theme.presentationAccent)
-                                .frame(width: 28, height: 30)
-                                .background(theme.presentationAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(file.name).font(.system(size: 10, weight: .medium)).lineLimit(1)
-                Text(TransferModel.formatBytes(file.size)).font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
+                if !item.transfer.files.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(item.transfer.files.prefix(3).enumerated()), id: \.offset) { index, file in
+                            HStack(spacing: 8) {
+                                Image(systemName: fileIconInfo(for: file.name, isFolder: false).icon)
+                                    .foregroundStyle(theme.presentationAccent)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(file.name)
+                                        .font(.callout.weight(.medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(TransferModel.formatBytes(file.size))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                                Spacer(minLength: 4)
                             }
-                            Spacer(minLength: 4)
+                            .padding(.vertical, 4)
+                            if index < min(item.transfer.files.count, 3) - 1 { Divider() }
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        if index < min(item.transfer.files.count, 3) - 1 { Divider().padding(.leading, 44) }
+                        if item.transfer.files.count > 3 {
+                            Divider()
+                            Text("and \(item.transfer.files.count - 3) more files")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 4)
+                        }
                     }
-                    if item.transfer.files.count > 3 {
-                        Text("and \(item.transfer.files.count - 3) more files")
-                            .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                } else if let description = item.transfer.textDescription {
+                    Text(description)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let pin = item.transfer.pinCode {
+                    GroupBox {
+                        LabeledContent("Verification PIN") {
+                            HStack(spacing: 6) {
+                                Text(pin)
+                                    .font(.headline.monospaced())
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(theme.presentationAccent)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                 }
-                .nearbyControlSurface(cornerRadius: 9)
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.primary.opacity(0.10), lineWidth: 1))
-            } else if let description = item.transfer.textDescription {
-                Text(description).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
-            }
 
-            if let pin = item.transfer.pinCode {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Optional PIN")
-                        .font(NearbyTypography.metadata.weight(.medium)).foregroundStyle(theme.secondaryText)
-                    HStack {
-                        Text(pin).font(.system(size: 14, weight: .semibold, design: .monospaced))
-                        Spacer()
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.presentationAccent)
+                Label("Save to \(model.downloadDirectoryDisplayPath)", systemImage: "folder")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
+                    Button(role: .cancel) {
+                        model.onConsent?(id, false)
+                    } label: {
+                        Text("Decline")
+                            .frame(maxWidth: .infinity)
                     }
-                }
-                .padding(8)
-                .background(theme.presentationAccent.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
 
-            Label("Save to \(model.downloadDirectoryDisplayPath)", systemImage: "folder")
-                .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
-            HStack(spacing: 8) {
-                Button("Decline", role: .cancel) { model.onConsent?(id, false) }
-                    .buttonStyle(.nearbyFullWidthSecondary)
-                    .frame(maxWidth: .infinity)
-                Button(item.transfer.files.count == 1 ? "Accept file" : "Accept files") { model.onConsent?(id, true) }
-                    .buttonStyle(.nearbyFullWidthPrimary)
-                    .frame(maxWidth: .infinity)
+                    Button {
+                        model.onConsent?(id, true)
+                    } label: {
+                        Text(item.transfer.files.count == 1 ? "Accept File" : "Accept Files")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(primaryTint)
+                    .controlSize(.large)
+                }
             }
-            .frame(maxWidth: .infinity)
+            .padding(4)
         }
-        .padding(10)
-        .nearbyCardSurface(cornerRadius: 11)
     }
 
     @ViewBuilder
     private var qrReceiveStatusView: some View {
-        VStack(spacing: 10) {
-            switch model.qrStatus {
-            case .connecting(let sender):
-                Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 28)).foregroundStyle(theme.presentationAccent)
-                Text("Connecting to \(sender ?? "nearby device")").font(.system(size: 15, weight: .semibold))
-                ProgressView().controlSize(.small)
-                Button("Cancel", role: .cancel, action: model.resetQRTransfer)
-                    .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
-            case .downloading(let sender, let description):
-                Text("Receiving from \(sender)").font(.system(size: 15, weight: .semibold))
-                if let description { Text(description).font(.system(size: 10)).foregroundStyle(theme.secondaryText) }
-                if let id = model.qrTransferID, let progress = model.incomingProgress[id], progress.total > 0 {
-                    ProgressView(value: Double(progress.bytes) / Double(progress.total))
-                    Text("\(TransferModel.formatBytes(progress.bytes)) of \(TransferModel.formatBytes(progress.total))")
-                        .font(.system(size: 10)).foregroundStyle(theme.secondaryText).monospacedDigit()
-                } else { ProgressView().controlSize(.small) }
-                Button("Cancel transfer", role: .cancel, action: model.resetQRTransfer)
-                    .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
-            case .completed(let filename, let count):
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 34)).foregroundStyle(theme.successColor)
-                Text("Transfer complete").font(.system(size: 16, weight: .semibold))
-                Text(count == 1 ? "Received \(filename)" : "Received \(count) files")
-                    .font(.system(size: 10)).foregroundStyle(theme.secondaryText).multilineTextAlignment(.center)
-                Button("Show in Finder", action: TransferModel.openDownloads)
-                    .buttonStyle(.nearbyFullWidthPrimary).frame(maxWidth: .infinity)
-                Button("Done", action: model.resetQRTransfer)
-                    .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
-            case .failed(let error):
-                Image(systemName: "exclamationmark.circle").font(.system(size: 30)).foregroundStyle(theme.errorColor)
-                Text("Couldn’t save the file").font(.system(size: 16, weight: .semibold))
-                Text(error).font(.system(size: 10)).foregroundStyle(theme.secondaryText).multilineTextAlignment(.center)
-                Button("Open Downloads", action: TransferModel.openDownloads)
-                    .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
-                Button("Done", action: model.resetQRTransfer)
-                    .buttonStyle(.nearbyFullWidthPrimary).frame(maxWidth: .infinity)
-            case .idle:
-                EmptyView()
+        CenteredScrollView(alignment: .center) {
+            VStack(spacing: 12) {
+                switch model.qrStatus {
+                case .connecting(let sender):
+                    Spacer(minLength: 0)
+                    ProgressView()
+                    Text("Connecting to \(sender ?? "nearby device")")
+                        .font(.headline)
+                    Spacer(minLength: 0)
+                    Button(role: .cancel, action: model.resetQRTransfer) {
+                        Text("Cancel")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                case .downloading(let sender, let description):
+                    Spacer(minLength: 0)
+                    Text("Receiving from \(sender)")
+                        .font(.headline)
+                    if let description {
+                        Text(description)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let id = model.qrTransferID, let progress = model.incomingProgress[id], progress.total > 0 {
+                        ProgressView(value: Double(progress.bytes) / Double(progress.total))
+                            .tint(theme.presentationAccent)
+                        Text("\(TransferModel.formatBytes(progress.bytes)) of \(TransferModel.formatBytes(progress.total))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                    Spacer(minLength: 0)
+                    Button(role: .cancel, action: model.resetQRTransfer) {
+                        Text("Cancel Transfer")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                case .completed(let filename, let count):
+                    Spacer(minLength: 0)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 40))
+                        .foregroundStyle(theme.successColor)
+                    Text("Transfer Complete")
+                        .font(.title3.weight(.semibold))
+                    Text(count == 1 ? "Received \(filename)" : "Received \(count) files")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Spacer(minLength: 0)
+                    Button(action: TransferModel.openDownloads) {
+                        Text("Show in Finder")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(primaryTint)
+                    .controlSize(.large)
+                    Button(action: model.resetQRTransfer) {
+                        Text("Done")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                case .failed(let error):
+                    Spacer(minLength: 0)
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 36))
+                        .foregroundStyle(theme.errorColor)
+                    Text("Couldn’t Save the File")
+                        .font(.title3.weight(.semibold))
+                    Text(error)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Spacer(minLength: 0)
+                    Button(action: TransferModel.openDownloads) {
+                        Text("Open Downloads")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    Button(action: model.resetQRTransfer) {
+                        Text("Done")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(primaryTint)
+                    .controlSize(.large)
+                case .idle:
+                    EmptyView()
+                }
             }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(12)
     }
 
     private var historyView: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Recent transfers").font(.system(size: 14, weight: .medium))
+                Text("Recent Transfers")
+                    .font(.headline)
                 Spacer()
                 if !model.history.isEmpty {
-                    Button("Clear", role: .destructive) { showingClearHistoryConfirmation = true }
-                        .buttonStyle(.nearbyCompactDestructive)
+                    Button("Clear", role: .destructive) {
+                        showingClearHistoryConfirmation = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
 
             if model.history.isEmpty {
-                VStack(spacing: 8) {
-                    Spacer()
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 30, weight: .light)).foregroundStyle(theme.presentationAccent)
-                    Text("No transfers yet").font(.system(size: 14, weight: .semibold))
-                    Button("Send files", action: send)
-                        .buttonStyle(.nearbyPrimary)
-                    Spacer()
+                ContentUnavailableView {
+                    Label("No Transfers Yet", systemImage: "clock.arrow.circlepath")
+                } actions: {
+                    Button("Send Files…", action: send)
+                        .buttonStyle(.borderedProminent)
+                        .tint(primaryTint)
+                        .controlSize(.large)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 6) {
+                    GroupBox {
+                        VStack(spacing: 0) {
 #if DEBUG
-                        if model.previewState == .historyRecent {
-                            historyDesignPreviewRows
-                        } else {
-                            historyCards
-                        }
+                            if model.previewState == .historyRecent {
+                                historyDesignPreviewRows
+                            } else {
+                                historyCards
+                            }
 #else
-                        historyCards
+                            historyCards
 #endif
+                        }
+                        .padding(4)
                     }
                 }
-
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
+        .padding(NearbyWindowMetrics.popoverPadding)
     }
 
     private var historyCards: some View {
-        ForEach(model.history) { item in
-            historyCard(for: item)
+        ForEach(Array(model.history.enumerated()), id: \.element.id) { index, item in
+            historyRow(
+                icon: item.direction == .incoming ? "arrow.down.circle.fill" : "arrow.up.circle.fill",
+                title: item.fileName,
+                subtitle: "\(item.peerName) · \(item.direction.rawValue)",
+                detail: "\(TransferModel.formatBytes(item.fileSize)) · \(TransferModel.formatDate(item.timestamp))",
+                fileURL: item.fileURL
+            )
+            if index < model.history.count - 1 { Divider() }
         }
     }
 
-    private func historyCard(for item: TransferHistoryItem) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: item.direction == .incoming ? "arrow.down.left" : "arrow.up.right")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(theme.presentationAccent)
-                .frame(width: 18, alignment: .leading)
-                .padding(.top, 1)
+    private func historyRow(
+        icon: String,
+        title: String,
+        subtitle: String,
+        detail: String,
+        fileURL: URL?,
+        isError: Bool = false
+    ) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(isError ? theme.errorColor : theme.presentationAccent)
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.fileName)
-                    .font(.system(size: 12, weight: .semibold))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.callout.weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("\(item.peerName) · \(item.direction.rawValue)")
-                    .font(NearbyTypography.metadata)
-                    .foregroundStyle(theme.secondaryText)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Text("\(TransferModel.formatBytes(item.fileSize)) · \(TransferModel.formatDate(item.timestamp))")
-                    .font(NearbyTypography.metadata)
-                    .foregroundStyle(theme.secondaryText)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
                     .lineLimit(1)
-                if let url = item.fileURL, FileManager.default.fileExists(atPath: url.path) {
-                    Button {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("Show in Finder")
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 7, weight: .semibold))
-                        }
-                        .font(NearbyTypography.metadata)
-                    }
-                    .buttonStyle(.nearbyCompactQuiet)
-                    .help("Show in Finder")
-                }
             }
-            Spacer(minLength: 0)
+
+            Spacer(minLength: 4)
+
+            if let url = fileURL, FileManager.default.fileExists(atPath: url.path) {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(.borderless)
+                .help("Show in Finder")
+                .accessibilityLabel("Show \(title) in Finder")
+            }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .nearbyControlSurface(cornerRadius: 10)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+        .padding(.vertical, 2)
     }
 
 #if DEBUG
     @ViewBuilder
     private var historyDesignPreviewRows: some View {
-        historyDesignPreviewRow(
-            icon: "arrow.down.left", title: "Trail photos.zip",
-            subtitle: "Alex’s Pixel 8 · Received", detail: "84 MB · Today, 10:42 AM", showFinder: true
-        )
-        historyDesignPreviewRow(
-            icon: "arrow.up.right", title: "Coast weekend.zip + 1 file",
-            subtitle: "Alex’s Pixel 8 · Sent", detail: "130.4 MB · Today, 10:38 AM", showFinder: true
-        )
-        historyDesignPreviewRow(
-            icon: "arrow.up.left.and.arrow.down.right", title: "IMG_2048.jpg + 1 file",
-            subtitle: "Alex’s Pixel 8 · USB · Downloaded", detail: "9.6 MB · Today, 10:24 AM", showFinder: true
-        )
-        historyDesignPreviewRow(
-            icon: "exclamationmark.circle", title: "Coast weekend.zip + 1 file",
-            subtitle: "Alex’s Pixel 8 · Failed", detail: "130.4 MB · Yesterday, 4:12 PM", showFinder: false, isError: true
-        )
+        let rows: [(String, String, String, String, Bool)] = [
+            ("arrow.down.circle.fill", "Trail photos.zip", "Alex’s Pixel 8 · Received", "84 MB · Today, 10:42 AM", false),
+            ("arrow.up.circle.fill", "Coast weekend.zip + 1 file", "Alex’s Pixel 8 · Sent", "130.4 MB · Today, 10:38 AM", false),
+            ("cable.connector", "IMG_2048.jpg + 1 file", "Alex’s Pixel 8 · USB · Downloaded", "9.6 MB · Today, 10:24 AM", false),
+            ("exclamationmark.circle.fill", "Coast weekend.zip + 1 file", "Alex’s Pixel 8 · Failed", "130.4 MB · Yesterday, 4:12 PM", true)
+        ]
+        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+            historyDesignPreviewRow(
+                icon: row.0, title: row.1,
+                subtitle: row.2, detail: row.3, isError: row.4
+            )
+            if index < rows.count - 1 { Divider() }
+        }
     }
 
     private func historyDesignPreviewRow(
@@ -1707,46 +2052,9 @@ struct MenuView: View {
         title: String,
         subtitle: String,
         detail: String,
-        showFinder: Bool,
         isError: Bool = false
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isError ? Color.red : theme.presentationAccent)
-                    .frame(width: 18, alignment: .leading)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Text(subtitle)
-                .font(NearbyTypography.metadata)
-                .foregroundStyle(theme.secondaryText)
-                .padding(.leading, 26)
-                .lineLimit(1)
-            Text(detail)
-                .font(NearbyTypography.metadata)
-                .foregroundStyle(theme.secondaryText)
-                .padding(.leading, 26)
-                .lineLimit(1)
-            if showFinder {
-                HStack(spacing: 3) {
-                    Text("Show in Finder")
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 7, weight: .semibold))
-                }
-                .font(NearbyTypography.metadata)
-                .foregroundStyle(theme.presentationAccent)
-                .padding(.leading, 26)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .nearbyControlSurface(cornerRadius: 10)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+        historyRow(icon: icon, title: title, subtitle: subtitle, detail: detail, fileURL: nil, isError: isError)
     }
 #endif
 
@@ -1764,7 +2072,7 @@ struct MenuView: View {
         case .published: return theme.successColor
         case .failed: return theme.errorColor
         case .starting, .idle: return theme.signalColor
-        case .paused: return theme.secondaryText
+        case .paused: return .secondary
         }
     }
 }

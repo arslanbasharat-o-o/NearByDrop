@@ -6,7 +6,7 @@
   <p>
     <a href="https://github.com/arslanbasharat-o-o/NearByDrop/releases/latest"><strong>Download for Mac</strong></a> ·
     <a href="https://arslanbasharat-o-o.github.io/NearByDrop/">Website & setup</a> ·
-    <a href="https://github.com/arslanbasharat-o-o/NearByDrop/releases/tag/v2.6.0">2.6 release notes</a> ·
+    <a href="https://github.com/arslanbasharat-o-o/NearByDrop/releases/tag/v2.7.0">2.7 release notes</a> ·
     <a href="https://github.com/arslanbasharat-o-o/NearByDrop/issues">Get help</a>
   </p>
   <p>
@@ -34,7 +34,7 @@ Thanks to these communities for helping people discover Nearby Drop.
 2. Drag **Nearby Drop** to **Applications**, then open it.
 3. Complete setup and choose **Send**, **Receive**, or **USB** from the menu bar icon.
 
-Requires **macOS 14 or newer**, on Apple silicon or Intel. The current release is **2.6.0 (27)**. Downloads include a universal app and SHA-256 checksums.
+Requires **macOS 14 or newer**, on Apple silicon or Intel. The current release is **2.7.0 (29)**. Downloads include a universal app and SHA-256 checksums.
 
 The app is ad hoc signed and is **not Developer ID notarized**. If macOS blocks it, open it once and review **System Settings → Privacy & Security**. Keep Gatekeeper enabled.
 
@@ -51,7 +51,7 @@ The app is ad hoc signed and is **not Developer ID notarized**. If macOS blocks 
 
 Wireless devices must be reachable on the local network. Guest-network isolation, firewalls, permissions and client differences can affect discovery. [Setup, FAQs and troubleshooting](https://arslanbasharat-o-o.github.io/NearByDrop/#faq) explain the next steps.
 
-## New in 2.6
+## Previous update: 2.6
 
 - **Drop and choose.** Menu bar file drops prepare your selection before you choose a receiver.
 - **A roomier Connection Doctor.** Resize its window; details scroll while QR, USB and Done stay visible.
@@ -60,6 +60,20 @@ Wireless devices must be reachable on the local network. Guest-network isolation
 - **Three more themes.** Forest Trail, Lavender Sky and Ember Glow join the original three custom appearances.
 
 [Full release notes and verification](docs/releases/2.6.0.md) · [Explore the website](https://arslanbasharat-o-o.github.io/NearByDrop/#new-in-26)
+
+## New in 2.7: sharing workspace
+
+Open **Workspace** from the menu bar footer for transfer jobs, projects, recipes, USB imports and announcements. The UI now uses consistent native Mac controls while preserving your selected theme.
+
+- **Transfer queue:** choose files and a receiver for each job, then explicitly run the queue. Sends run one at a time; failure or cancellation pauses it. Jobs are held for the current app session and are not replayed after relaunch.
+- **Guided recovery:** Connection Doctor explains changed files, lost file access, missing receivers and approval waits, with a redacted support snapshot.
+- **Project Drop:** create a local project folder and begin a session to direct incoming files and USB imports there. End the session to restore your saved destination. Receipts stay on your Mac.
+- **Recipes:** prepare a photo PDF, smaller JPEG copies, or copies without source location metadata. Preview the outputs before choosing a receiver; originals remain untouched.
+- **USB media import:** browse to a phone folder such as DCIM/Camera, review selected photos/videos, then read and verify each copy. Completed-file receipts prevent duplicates only when both source and destination contents match. Import covers the current folder, not a recursive phone backup.
+- **Announcements:** a verified inbox and separate opt-in macOS alerts, with a maintainer draft/preview/schedule/publish/withdraw panel. The publisher requires deployment before production messages can appear. Checks run while the app is open; this is not push delivery while closed.
+- **Shortcuts:** “Prepare Files in Nearby Drop” stages copies for normal review and receiver selection; “Open Nearby Drop USB” opens the USB workspace.
+
+[2.7 release notes and verification](docs/releases/2.7.0.md) · [Website changelog](https://arslanbasharat-o-o.github.io/NearByDrop/changelog.html)
 
 ## Six custom themes. Your Mac, your choice.
 
@@ -76,7 +90,7 @@ Wireless devices must be reachable on the local network. Guest-network isolation
   </tr>
 </table>
 
-System, Light and Dark remain available. Previews use sample files and device names; the original three theme screenshots show version 2.5.
+System, Light and Dark remain available. Previews use sample files and device names; theme screenshots show version 2.7.
 
 ## Details and limits
 

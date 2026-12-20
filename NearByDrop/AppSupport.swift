@@ -1,5 +1,6 @@
 import Cocoa
 import Combine
+import SwiftUI
 import NearbyShare
 import UserNotifications
 
@@ -18,6 +19,29 @@ enum OutgoingAttemptPhase: String, Equatable {
         case .retrying, .connecting, .waitingForReceiver, .transferring: true
         case .idle, .failed, .completed, .cancelled: false
         }
+    }
+}
+
+struct TransferRecoveryAdvice: Equatable {
+    let title: String
+    let detail: String
+    let symbol: String
+    let reviewFiles: Bool
+
+    static func advice(category: DiagnosticsErrorCategory?, phase: OutgoingAttemptPhase, receiverNearby: Bool) -> Self {
+        if category == .sourceChanged {
+            return Self(title: "Review the changed files", detail: "A file changed after selection. Refresh and review the list before starting a new transfer.", symbol: "doc.badge.arrow.up", reviewFiles: true)
+        }
+        if category == .fileAccess {
+            return Self(title: "Check access to the files", detail: "Choose the files again. If they are stored in the cloud, download them to this Mac first.", symbol: "doc.badge.exclamationmark", reviewFiles: true)
+        }
+        if category == .cancelled {
+            return Self(title: "Transfer stopped", detail: "Nothing will be resent automatically. Review any files already saved on the receiver before starting again.", symbol: "stop.circle", reviewFiles: false)
+        }
+        if !receiverNearby {
+            return Self(title: "Find the receiver again", detail: "Keep the other device unlocked, open Quick Share and make it visible. Search again or try a reachable hotspot network.", symbol: "antenna.radiowaves.left.and.right", reviewFiles: false)
+        }
+        return Self(title: "Try a fresh connection", detail: "Confirm the receiver is ready. Retrying starts the transfer again; the receiver may already have saved some files.", symbol: "arrow.clockwise", reviewFiles: false)
     }
 }
 
@@ -200,16 +224,66 @@ enum IncomingConsentPresentationState {
 }
 
 enum NearbyWindowMetrics {
-    static let menuPopoverWidth: CGFloat = 390
+    static let menuPopoverWidth: CGFloat = 376
+    static let popoverPadding: CGFloat = 16
+    static let workspacePadding: CGFloat = 20
+    static let onboardingPadding: CGFloat = 24
+    static let sheetPadding: CGFloat = 20
 
-    static let settingsContentSize = NSSize(width: 820, height: 680)
-    static let settingsMinimumContentSize = NSSize(width: 720, height: 560)
+    static let settingsContentSize = NSSize(width: 560, height: 500)
+    static let settingsMinimumContentSize = NSSize(width: 520, height: 400)
 
-    static let onboardingContentSize = NSSize(width: 700, height: 660)
-    static let onboardingMinimumContentSize = NSSize(width: 660, height: 600)
+    static let onboardingContentSize = NSSize(width: 560, height: 450)
+    static let onboardingMinimumContentSize = NSSize(width: 520, height: 420)
 
-    static let diagnosticsPreviewMinimumSize = CGSize(width: 640, height: 480)
-    static let diagnosticsPreviewIdealSize = CGSize(width: 680, height: 520)
+    static let diagnosticsPreviewMinimumSize = CGSize(width: 500, height: 380)
+    static let diagnosticsPreviewIdealSize = CGSize(width: 580, height: 440)
+}
+
+struct CenteredScrollView<Content: View>: View {
+    var alignment: Alignment = .center
+    var horizontalPadding: CGFloat = 0
+    var verticalPadding: CGFloat = 0
+    @ViewBuilder let content: () -> Content
+
+    init(
+        alignment: Alignment = .center,
+        padding: CGFloat = 0,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.alignment = alignment
+        self.horizontalPadding = padding
+        self.verticalPadding = padding
+        self.content = content
+    }
+
+    init(
+        alignment: Alignment = .center,
+        horizontalPadding: CGFloat,
+        verticalPadding: CGFloat,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.alignment = alignment
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.content = content
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                content()
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, verticalPadding)
+                    .frame(
+                        minWidth: proxy.size.width,
+                        minHeight: proxy.size.height,
+                        alignment: alignment
+                    )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 }
 
 extension NSWindow {
@@ -259,12 +333,14 @@ enum TransferNotificationManager {
             options: [.foreground]
         )
         center.setNotificationCategories([
+            UNNotificationCategory(identifier: "NearbyDrop.Announcements", actions: [UNNotificationAction(identifier: "NearbyDrop.OpenAnnouncements", title: "Read announcements", options: [.foreground])], intentIdentifiers: []),
             UNNotificationCategory(identifier: downloadsCategory, actions: [showDownloads], intentIdentifiers: []),
             UNNotificationCategory(identifier: appCategory, actions: [openApp], intentIdentifiers: [])
         ])
     }
 
     static func post(title: String, body: String, action: String) {
+        if UserDefaults.standard.object(forKey: "transferNotificationsEnabled") != nil && !UserDefaults.standard.bool(forKey: "transferNotificationsEnabled") { return }
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
             guard granted else { return }

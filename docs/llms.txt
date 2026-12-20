@@ -20,7 +20,8 @@
 
 ## Verified facts
 
-- Current public release: Nearby Drop v2.6.0 (checked November 29, 2026).
+- Current public release: Nearby Drop v2.7.0 (checked December 20, 2026).
+- Version 2.7.0 adds a native sharing workspace, serial transfer queue, guided recovery, Project Drop folders, local photo recipes, reviewed USB media import and macOS Shortcuts actions. Announcements require a configured publisher and do not provide push delivery while closed.
 - Version 2.6.0 adds menu bar file drops, a resizable Connection Doctor, screenshot/update cancellation and Forest Trail, Lavender Sky and Ember Glow. The original three custom themes and System/Light/Dark remain available.
 - Automatic checks and downloads stay on. Background update restarts wait for active transfers, staged selections, dialogs and sharing drafts; an explicit Update & Restart still waits for active transfers.
 - Current public versions send diagnostics automatically after the setup disclosure, including advertised device names for the basic activity stream. There is no in-app reporting switch. See the privacy policy for the full reporting contract.
@@ -43,3 +44,5 @@
 ## Contact
 
 - [Email Arslan Basharat](mailto:arslanbasharat414@gmail.com)
+
+- Changelog: https://arslanbasharat-o-o.github.io/NearByDrop/changelog.html

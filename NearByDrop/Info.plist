@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>AnnouncementPublicKey</key><string>rfJUCpKJn/86Gc3rCRKnhvg9DngZ+Lbc7SuqNlQH8dg=</string>
     <!-- Owner-authorized automatic operational reporting; disclosure precedes delivery. -->
     <key>ExpandedDiagnosticsEnabled</key><true/>
     <key>DiagnosticEventsEndpoint</key><string>$(DIAGNOSTIC_EVENTS_ENDPOINT)</string>

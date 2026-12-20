@@ -71,6 +71,24 @@ for appearance in AppTheme.allCases {
     print("Appearance persistence and contrast passed: \(appearance.rawValue)")
 }
 print("Edition preset respects later user choices; standard appearances retained.")
+for dark in [false, true] {
+    NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+        let surface = Color(nsColor: .windowBackgroundColor)
+        for accent in AccentOption.allCases {
+            for opacity in [1.0, 0.92, 0.86] {
+                let ink = NearbyButtonInk.color(fill: accent.color, surface: surface, opacity: opacity, dark: dark)
+                let rgb = NSColor(accent.color).usingColorSpace(.sRGB)!
+                let bg = NSColor(surface).usingColorSpace(.sRGB)!
+                let composed = Color(red: rgb.redComponent * opacity + bg.redComponent * (1-opacity),
+                                     green: rgb.greenComponent * opacity + bg.greenComponent * (1-opacity),
+                                     blue: rgb.blueComponent * opacity + bg.blueComponent * (1-opacity))
+                let x = luminance(ink), y = luminance(composed)
+                precondition((max(x,y)+0.05)/(min(x,y)+0.05) >= 4.5, "Primary action contrast: \(accent), dark=\(dark)")
+            }
+        }
+    }
+}
+print("System accents meet primary-action contrast in light/dark, hover and pressed states.")
 '''
 open(sys.argv[2], 'w').write(pre + source + post)
 PY

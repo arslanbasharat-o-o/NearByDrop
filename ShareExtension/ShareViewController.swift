@@ -126,16 +126,18 @@ class ShareViewController: NSViewController, ShareExtensionDelegate{
 		listView.dataSource=self
 		listView.delegate=self
 		listView.isSelectable=true
+		listView.backgroundColors=[.clear]
+		if let scrollView=listViewWrapper as? NSScrollView{
+			scrollView.drawsBackground=false
+			scrollView.borderType = .noBorder
+		}
 		
 		progressDeviceIconWrap.wantsLayer=true
 		progressDeviceIconWrap.layer?.masksToBounds=false
 		
 		qrCodeWrapView.wantsLayer=true
-		qrCodeWrapView.layer?.masksToBounds=false
-		qrCodeWrapView.layer?.shadowColor = .black
-		qrCodeWrapView.layer?.shadowOpacity=0.3
-		qrCodeWrapView.layer?.shadowRadius=12
-		qrCodeWrapView.layer?.shadowOffset=CGSizeMake(0, -5)
+		qrCodeWrapView.layer?.masksToBounds=true
+		qrCodeWrapView.layer?.cornerRadius=14
 	}
 	
 	override func viewDidLoad(){
@@ -370,16 +372,20 @@ class ShareViewController: NSViewController, ShareExtensionDelegate{
 }
 
 fileprivate func imageForDeviceType(type:RemoteDeviceInfo.DeviceType)->NSImage{
-	let imageName:String
+	let symbolName:String
 	switch type{
 	case .tablet:
-		imageName="com.apple.ipad"
+		symbolName="ipad"
 	case .computer:
-		imageName="com.apple.macbookpro-13-unibody"
+		symbolName="laptopcomputer"
 	default: // also .phone
-		imageName="com.apple.iphone"
+		symbolName="iphone"
 	}
-	return NSImage(contentsOfFile: "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/\(imageName).icns") ?? NSImage(named: NSImage.applicationIconName) ?? NSImage(size: NSSize(width: 32, height: 32))
+	let config=NSImage.SymbolConfiguration(pointSize: 32, weight: .regular)
+		.applying(NSImage.SymbolConfiguration(hierarchicalColor: .controlAccentColor))
+	return NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+		?? NSImage(named: NSImage.applicationIconName)
+		?? NSImage(size: NSSize(width: 32, height: 32))
 }
 
 extension ShareViewController:NSCollectionViewDataSource{

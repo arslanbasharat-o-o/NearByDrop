@@ -4,36 +4,47 @@ import ServiceManagement
 import NearbyShare
 import UniformTypeIdentifiers
 
-final class SettingsWindowController: NSWindowController, ObservableObject {
+final class SettingsWindowController: NSWindowController, ObservableObject, NSTabViewDelegate {
     let model: TransferModel
-    @Published var selectedTab: SettingsTab = .general
+    @Published var selectedTab: SettingsTab = .general {
+        didSet {
+            syncToolbarSelection()
+        }
+    }
     @Published private(set) var diagnosticReportRequest = 0
+    private var tabViewController: NSTabViewController?
 
     init(model: TransferModel, createWindow: Bool = true) {
         self.model = model
         let window: NSWindow?
         if createWindow {
             let settingsWindow = NSWindow(
-                contentRect: NSRect(origin: .zero, size: NearbyWindowMetrics.settingsContentSize),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                contentRect: NSRect(origin: .zero, size: SettingsTab.general.preferredSize),
+                styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
             )
-            settingsWindow.title = "Nearby Drop Settings"
+            settingsWindow.title = SettingsTab.general.pageTitle
             settingsWindow.titleVisibility = .visible
-            settingsWindow.titlebarAppearsTransparent = false
+            settingsWindow.toolbarStyle = .preference
             settingsWindow.isReleasedWhenClosed = false
-            settingsWindow.setFrameAutosaveName("NearByDropSettingsV2")
-            settingsWindow.setContentSize(NearbyWindowMetrics.settingsContentSize)
             settingsWindow.contentMinSize = NearbyWindowMetrics.settingsMinimumContentSize
-            settingsWindow.backgroundColor = .windowBackgroundColor
+            settingsWindow.standardWindowButton(.miniaturizeButton)?.isEnabled = false
+            settingsWindow.standardWindowButton(.zoomButton)?.isEnabled = false
             settingsWindow.center()
             window = settingsWindow
         } else {
             window = nil
         }
         super.init(window: window)
-        window?.contentView = NSHostingView(rootView: SettingsView(model: model, controller: self))
+        if let window {
+            let tabs = SettingsTabViewController(model: model, controller: self)
+            tabs.tabView.delegate = self
+            self.tabViewController = tabs
+            window.contentViewController = tabs
+            window.setContentSize(selectedTab.preferredSize)
+            window.title = selectedTab.pageTitle
+        }
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -47,49 +58,198 @@ final class SettingsWindowController: NSWindowController, ObservableObject {
         if let tab = tab {
             selectedTab = tab
         }
-        window?.positionOnInteractionScreen()
+        syncToolbarSelection()
+        if let window, window.isVisible == false {
+            window.setContentSize(selectedTab.preferredSize)
+            window.positionOnInteractionScreen()
+        }
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
+
+    private func syncToolbarSelection() {
+        guard let tabViewController,
+              let index = SettingsTab.allCases.firstIndex(of: selectedTab) else {
+            window?.title = selectedTab.pageTitle
+            return
+        }
+        if tabViewController.selectedTabViewItemIndex != index {
+            tabViewController.selectedTabViewItemIndex = index
+        }
+        resizeWindow(for: selectedTab, animated: window?.isVisible == true)
+    }
+
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        guard let identifier = tabViewItem?.identifier as? String,
+              let tab = SettingsTab(rawValue: identifier) else { return }
+        if selectedTab != tab {
+            selectedTab = tab
+        }
+        resizeWindow(for: tab, animated: window?.isVisible == true)
+    }
+
+    private func resizeWindow(for tab: SettingsTab, animated: Bool) {
+        guard let window else { return }
+        window.title = tab.pageTitle
+        let targetFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: tab.preferredSize)).size
+        let current = window.frame
+        let updated = NSRect(
+            x: current.minX,
+            y: current.maxY - targetFrameSize.height,
+            width: targetFrameSize.width,
+            height: targetFrameSize.height
+        )
+        if abs(current.width - updated.width) > 0.5 || abs(current.height - updated.height) > 0.5 {
+            window.setFrame(updated, display: true, animate: animated)
+        }
+    }
+}
+
+private final class SettingsTabViewController: NSTabViewController {
+    init(model: TransferModel, controller: SettingsWindowController) {
+        super.init(nibName: nil, bundle: nil)
+        tabStyle = .toolbar
+
+        for tab in SettingsTab.allCases {
+            let rootView: AnyView
+            switch tab {
+            case .general:
+                rootView = AnyView(SettingsPaneHost(controller: controller) {
+                    GeneralSettingsPane(model: model, parentWindow: controller.window)
+                })
+            case .appearance:
+                rootView = AnyView(SettingsPaneHost(controller: controller) {
+                    AppearanceSettingsPane()
+                })
+            case .about:
+                rootView = AnyView(SettingsPaneHost(controller: controller) {
+                    AboutSettingsPane()
+                })
+            }
+            let hosting = NSHostingController(rootView: rootView)
+            hosting.sizingOptions = []
+            let item = NSTabViewItem(viewController: hosting)
+            item.identifier = tab.rawValue
+            item.label = tab.rawValue
+            item.image = NSImage(systemSymbolName: tab.icon, accessibilityDescription: tab.rawValue)
+            addTabViewItem(item)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+private struct SettingsPaneHost<Content: View>: View {
+    @ObservedObject var controller: SettingsWindowController
+    @ViewBuilder let content: () -> Content
+    @State private var showingDiagnosticsPreview = false
+    @State private var diagnosticsReport = ""
+    @State private var diagnosticsSaveError: String?
+    @State private var handledDiagnosticRequest = 0
+
+    var body: some View {
+        content()
+            .nearbyThemedWindow()
+            .frame(
+                minWidth: NearbyWindowMetrics.settingsMinimumContentSize.width,
+                minHeight: NearbyWindowMetrics.settingsMinimumContentSize.height
+            )
+            .sheet(isPresented: $showingDiagnosticsPreview) {
+                DiagnosticsReportPreview(report: diagnosticsReport, onSave: saveDiagnosticsReport)
+                    .frame(
+                        minWidth: NearbyWindowMetrics.diagnosticsPreviewMinimumSize.width,
+                        idealWidth: NearbyWindowMetrics.diagnosticsPreviewIdealSize.width,
+                        minHeight: NearbyWindowMetrics.diagnosticsPreviewMinimumSize.height,
+                        idealHeight: NearbyWindowMetrics.diagnosticsPreviewIdealSize.height
+                    )
+            }
+            .alert("Could Not Save Report", isPresented: Binding(
+                get: { diagnosticsSaveError != nil },
+                set: { if !$0 { diagnosticsSaveError = nil } }
+            )) {
+                Button("OK", role: .cancel) { diagnosticsSaveError = nil }
+            } message: {
+                Text(diagnosticsSaveError ?? "Choose another location and try again.")
+            }
+            .onAppear {
+                handlePendingDiagnosticReport(controller.diagnosticReportRequest)
+            }
+            .onChange(of: controller.diagnosticReportRequest) { _, request in
+                handlePendingDiagnosticReport(request)
+            }
+    }
+
+    private func handlePendingDiagnosticReport(_ request: Int) {
+        guard controller.selectedTab == .general, request > handledDiagnosticRequest else { return }
+        handledDiagnosticRequest = request
+        prepareDiagnosticsPreview()
+    }
+
+    private func prepareDiagnosticsPreview() {
+        do {
+            diagnosticsReport = try DiagnosticsReportBuilder.makeJSON(from: controller.model.diagnosticsReportSnapshot)
+            showingDiagnosticsPreview = true
+        } catch {
+            diagnosticsSaveError = error.localizedDescription
+        }
+    }
+
+    private func saveDiagnosticsReport() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "Nearby Drop Diagnostics.json"
+        panel.title = "Export Diagnostics Report"
+        panel.prompt = "Save Report"
+        panel.message = "Saving creates a local file. Nearby Drop will not send this report."
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                _ = try DiagnosticsReportBuilder.write(diagnosticsReport, to: url)
+                showingDiagnosticsPreview = false
+            } catch {
+                diagnosticsSaveError = error.localizedDescription
+            }
+        }
+    }
 }
 
 private struct DiagnosticsReportPreview: View {
-    @ObservedObject private var theme = ThemeManager.shared
     let report: String
     let onSave: () -> Void
+    @ObservedObject private var theme = ThemeManager.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Preview Diagnostics Report")
-                .font(.title3.weight(.semibold))
-             Text("Review a redacted report before saving it locally.")
-                .font(.callout)
-                .foregroundStyle(theme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView {
-                Text(report)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Preview Diagnostics Report")
+                    .font(.title3.weight(.semibold))
             }
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12)))
+
+            GroupBox {
+                ScrollView {
+                    Text(report)
+                        .font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                }
+            }
 
             HStack {
                 Button("Cancel", role: .cancel) { dismiss() }
-                    .buttonStyle(.nearbySecondary)
+                    .buttonStyle(.bordered)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Save Report…", action: onSave)
-                    .buttonStyle(.nearbyPrimary)
+                    .buttonStyle(.borderedProminent)
+                    .tint(theme.isCustom ? theme.buttonFill : theme.presentationAccent)
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(18)
+        .padding(20)
+        .nearbyThemedWindow(usesContainerBackground: false)
     }
 }
 
@@ -115,554 +275,314 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .about: return "info.circle"
         }
     }
+
+    var preferredSize: NSSize {
+        switch self {
+        case .general: return NSSize(width: 560, height: 510)
+        case .appearance: return NSSize(width: 560, height: 452)
+        case .about: return NSSize(width: 560, height: 590)
+        }
+    }
 }
 
 struct SettingsView: View {
-
     @ObservedObject var model: TransferModel
     @ObservedObject var controller: SettingsWindowController
-    @ObservedObject private var theme = ThemeManager.shared
-    @ObservedObject private var favorites = FavoriteRecipients.shared
-    @ObservedObject private var feedback = FeedbackManager.shared
-    @State private var customName: String = ""
-    @State private var showingDiagnosticsPreview = false
-    @State private var diagnosticsReport = ""
-    @State private var diagnosticsSaveError: String?
 
     var body: some View {
-        HStack(spacing: 0) {
-            navigationSidebar
-            Divider()
-            VStack(spacing: 0) {
-                settingsHeader
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        switch controller.selectedTab {
-                        case .general: generalTab
-                        case .appearance: appearanceTab
-                        case .about: aboutTab
-                        }
-                    }
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(theme.windowSurface)
+        TabView(selection: $controller.selectedTab) {
+            SettingsPaneHost(controller: controller) {
+                GeneralSettingsPane(model: model, parentWindow: controller.window)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .tabItem { Label(SettingsTab.general.rawValue, systemImage: SettingsTab.general.icon) }
+            .tag(SettingsTab.general)
+
+            SettingsPaneHost(controller: controller) {
+                AppearanceSettingsPane()
+            }
+            .tabItem { Label(SettingsTab.appearance.rawValue, systemImage: SettingsTab.appearance.icon) }
+            .tag(SettingsTab.appearance)
+
+            SettingsPaneHost(controller: controller) {
+                AboutSettingsPane()
+            }
+            .tabItem { Label(SettingsTab.about.rawValue, systemImage: SettingsTab.about.icon) }
+            .tag(SettingsTab.about)
         }
-        .nearbyThemedWindow()
         .frame(
             minWidth: NearbyWindowMetrics.settingsMinimumContentSize.width,
             minHeight: NearbyWindowMetrics.settingsMinimumContentSize.height
         )
-        .sheet(isPresented: $showingDiagnosticsPreview) {
-            DiagnosticsReportPreview(report: diagnosticsReport, onSave: saveDiagnosticsReport)
-                .frame(
-                    minWidth: NearbyWindowMetrics.diagnosticsPreviewMinimumSize.width,
-                    idealWidth: NearbyWindowMetrics.diagnosticsPreviewIdealSize.width,
-                    minHeight: NearbyWindowMetrics.diagnosticsPreviewMinimumSize.height,
-                    idealHeight: NearbyWindowMetrics.diagnosticsPreviewIdealSize.height
-                )
-        }
-        .alert("Could Not Save Report", isPresented: Binding(
-            get: { diagnosticsSaveError != nil },
-            set: { if !$0 { diagnosticsSaveError = nil } }
-        )) {
-            Button("OK", role: .cancel) { diagnosticsSaveError = nil }
-        } message: {
-            Text(diagnosticsSaveError ?? "Choose another location and try again.")
-        }
-        .onChange(of: controller.diagnosticReportRequest) { _, _ in
-            prepareDiagnosticsPreview()
-        }
-        .onAppear {
-            customName = model.deviceName
-        }
     }
+}
 
-    private var navigationSidebar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(SettingsTab.allCases) { tab in
-                let isSelected = controller.selectedTab == tab
-                Button {
-                    controller.selectedTab = tab
-                } label: {
-                    Label(tab.rawValue, systemImage: tab.icon)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? theme.presentationAccent : theme.primaryText)
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                        .padding(.horizontal, 11)
-                        .background(
-                            isSelected ? theme.presentationAccent.opacity(0.12) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help(tab.rawValue)
-                .accessibilityLabel("\(tab.rawValue) settings")
-                .accessibilityValue(isSelected ? "Selected" : "Not selected")
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, 20)
-        .frame(width: 176)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(theme.cardSurface)
-    }
+struct GeneralSettingsPane: View {
+    @ObservedObject var model: TransferModel
+    var parentWindow: NSWindow? = nil
+    @ObservedObject private var favorites = FavoriteRecipients.shared
+    @ObservedObject private var feedback = FeedbackManager.shared
+    @State private var customName: String = ""
 
-    private var settingsHeader: some View {
-        Text(controller.selectedTab.pageTitle)
-            .font(NearbyTypography.pageTitle)
-            .lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 26)
-        .padding(.top, 20)
-        .padding(.bottom, 14)
-        .background {
-            if theme.isCustom { NearbyThemeArtwork(appearance: theme.resolvedTheme) }
-        }
-    }
-
-    // MARK: - General
-
-    private var generalTab: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            if !favorites.items.isEmpty {
-                settingsSection("Favorite Recipients") {
-                    ForEach(favorites.items) { hint in
-                        HStack {
-                            Label(hint.name, systemImage: "star").lineLimit(1)
-                            Spacer()
-                            Button("Remove") { favorites.remove(hint.id) }.buttonStyle(.nearbyCompactSecondary)
-                        }.padding(10)
-                    }
-                    Text("Names and types are selection hints, not proof of device identity.")
-                        .font(NearbyTypography.supporting).foregroundStyle(theme.secondaryText).padding(10)
-                }
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Device name")
-                    .font(.system(size: 12, weight: .medium))
-                TextField("Alex’s MacBook Pro", text: $customName)
-                    .textFieldStyle(.roundedBorder)
+    var body: some View {
+        Form {
+            Section("Device") {
+                TextField("Device Name", text: $customName, prompt: Text(Host.current().localizedName ?? "This Mac"))
                     .onSubmit(saveCustomDeviceName)
                     .help("Press Return to save. Clear to use the Mac’s name.")
-            }
 
-            VStack(spacing: 0) {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Download location")
-                                .font(NearbyTypography.body.weight(.medium))
-                            Text(model.downloadDirectoryDisplayPath)
-                                .font(NearbyTypography.metadata)
-                                .foregroundStyle(theme.secondaryText)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer(minLength: 8)
+                LabeledContent("Download Location") {
+                    HStack(spacing: 10) {
+                        Text(model.downloadDirectoryDisplayPath)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
                         Button("Change…") {
-                            model.chooseDownloadDirectory(relativeTo: controller.window)
+                            model.chooseDownloadDirectory(relativeTo: parentWindow ?? NSApp.keyWindow)
                         }
-                        .buttonStyle(.nearbyCompactSecondary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-
-                    settingsDivider
-
-                    settingsRow(
-                        title: "Launch at login"
-                    ) {
-                        Toggle("Launch at login", isOn: Binding(
-                            get: { model.launchAtLogin },
-                            set: { model.toggleLaunchAtLogin(enabled: $0) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(theme.presentationAccent)
-                        .disabled(!model.canManageLaunchAtLogin && !PreviewRuntime.isSwiftUIPreviews)
-                        .accessibilityLabel("Launch at login")
-                    }
-
-                    settingsDivider
-
-                    settingsRow(
-                        title: "Play transfer sounds",
-                        subtitle: "Play a sound when a transfer finishes."
-                    ) {
-                        Toggle("Play transfer sounds", isOn: $feedback.soundEnabled)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .tint(theme.presentationAccent)
-                            .accessibilityLabel("Play transfer sounds")
-                    }
-
-                    settingsDivider
-
-                    settingsRow(
-                        title: "Trackpad vibration",
-                        subtitle: "Vibrate on supported trackpads."
-                    ) {
-                        Toggle("Trackpad vibration", isOn: $feedback.hapticsEnabled)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .tint(theme.presentationAccent)
-                            .accessibilityLabel("Trackpad vibration")
+                        .buttonStyle(.bordered)
+                        .layoutPriority(1)
                     }
                 }
-            .nearbyCardSurface(cornerRadius: 12)
-
-            if let message = model.launchAtLoginMessage {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
+            Section {
+                Toggle("Launch at Login", isOn: Binding(
+                    get: { model.launchAtLogin },
+                    set: { model.toggleLaunchAtLogin(enabled: $0) }
+                ))
+                .disabled(!model.canManageLaunchAtLogin && !PreviewRuntime.isSwiftUIPreviews)
 
+                Toggle("Play Transfer Sounds", isOn: $feedback.soundEnabled)
+                Toggle("Trackpad Vibration", isOn: $feedback.hapticsEnabled)
+            } header: {
+                Text("Behavior")
+            } footer: {
+                if let message = model.launchAtLoginMessage {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
+            }
+            .tint(ThemeManager.shared.isCustom ? ThemeManager.shared.buttonFill : ThemeManager.shared.presentationAccent)
 
+            if !favorites.items.isEmpty {
+                Section("Favorite Recipients") {
+                    ForEach(favorites.items) { hint in
+                        LabeledContent {
+                            Button("Remove", role: .destructive) {
+                                favorites.remove(hint.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        } label: {
+                            Label(hint.name, systemImage: "star")
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            customName = model.deviceName
         }
     }
 
     private func saveCustomDeviceName() {
         NearbyConnectionManager.customDeviceName = customName.isEmpty ? nil : customName
     }
+}
 
-    private func resetCustomDeviceName() {
-        customName = Host.current().localizedName ?? "This Mac"
-        NearbyConnectionManager.customDeviceName = nil
-    }
+struct AppearanceSettingsPane: View {
+    @ObservedObject private var theme = ThemeManager.shared
+    @Environment(\.colorScheme) private var colorScheme
 
-    private func prepareDiagnosticsPreview() {
-        do {
-            diagnosticsReport = try DiagnosticsReportBuilder.makeJSON(from: model.diagnosticsReportSnapshot)
-            showingDiagnosticsPreview = true
-        } catch {
-            diagnosticsSaveError = error.localizedDescription
-        }
-    }
-
-    private func saveDiagnosticsReport() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "Nearby Drop Diagnostics.json"
-        panel.title = "Export Diagnostics Report"
-        panel.prompt = "Save Report"
-        panel.message = "Saving creates a local file. Nearby Drop will not send this report."
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            do {
-                _ = try DiagnosticsReportBuilder.write(diagnosticsReport, to: url)
-                showingDiagnosticsPreview = false
-            } catch {
-                diagnosticsSaveError = error.localizedDescription
-            }
-        }
-    }
-
-    // MARK: - Appearance
-
-    private var appearanceTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            settingsSection("Appearance") {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 116))], spacing: 9) {
-                    ForEach(AppTheme.allCases) { option in
-                        appearanceThemeCard(option)
+    var body: some View {
+        Form {
+            Section("Theme") {
+                Picker("Appearance", selection: $theme.currentTheme) {
+                    ForEach([AppTheme.system, .light, .dark]) { option in
+                        Label(option.rawValue, systemImage: option.icon).tag(option)
                     }
                 }
-                .padding(12)
+                .pickerStyle(.segmented)
+                .tint(theme.isCustom ? theme.buttonFill : theme.presentationAccent)
 
-                if theme.isCustom {
-                    Label(theme.resolvedTheme.subtitle, systemImage: theme.resolvedTheme.icon)
-                        .font(NearbyTypography.supporting)
-                        .foregroundStyle(theme.presentationAccent)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 10)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 10)], spacing: 10) {
+                    ForEach(AppTheme.allCases.filter { $0.palette != nil }) { option in
+                        themeSwatchButton(option)
+                    }
                 }
+                .padding(.horizontal, 2)
+                .padding(.vertical, 4)
+            }
 
-                settingsDivider
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(theme.isCustom ? "Accent color (used by standard appearances)" : "Accent color")
-                        .font(NearbyTypography.body.weight(.medium))
-                    HStack(spacing: 7) {
+            Section("Controls") {
+                LabeledContent("Accent Color") {
+                    HStack(spacing: 6) {
                         ForEach([AccentOption.blue, .purple, .green, .orange, .pink, .graphite]) { option in
                             let isSelected = theme.presentationAccentOption == option
                             Button {
                                 theme.currentAccent = option
                             } label: {
-                                Circle()
-                                    .fill(option.color)
-                                    .frame(width: 22, height: 22)
-                                    .overlay {
-                                        Circle().stroke(.white.opacity(0.95), lineWidth: isSelected ? 2 : 0)
-                                    }
-                                    .overlay {
-                                        Circle().stroke(option.color.opacity(isSelected ? 0 : 0.28), lineWidth: 1)
-                                    }
-                                    .overlay {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundStyle(.white)
-                                            .opacity(isSelected ? 1 : 0)
-                                    }
-                                    .frame(width: 30, height: 30)
-                                    .contentShape(Rectangle())
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle.fill")
+                                    .font(.title2)
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(isSelected ? .white : option.color, option.color)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderless)
                             .help(option.rawValue)
                             .accessibilityLabel(option.rawValue)
                             .accessibilityValue(isSelected ? "Selected" : "Not selected")
                         }
                     }
                 }
-                .padding(12)
 
-                settingsDivider
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Menu bar icon")
-                        .font(NearbyTypography.body.weight(.medium))
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                LabeledContent("Menu Bar Icon") {
+                    Picker("Menu Bar Icon", selection: $theme.menuBarIconStyle) {
                         ForEach(MenuBarIconStyle.allCases) { style in
-                            let isSelected = theme.menuBarIconStyle == style
-                            Button {
-                                theme.menuBarIconStyle = style
-                            } label: {
-                                VStack(spacing: 6) {
-                                    Image(systemName: style.sfSymbol)
-                                        .font(.system(size: 16, weight: .medium))
-                                        .foregroundStyle(theme.navigationText(selected: isSelected))
-                                    Text(style.displayName)
-                                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                                        .foregroundStyle(isSelected ? theme.presentationAccent : theme.primaryText)
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 56)
-                                .background(isSelected ? theme.presentationAccent.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(isSelected ? theme.presentationAccent.opacity(0.65) : Color.primary.opacity(0.10), lineWidth: 1))
-                                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(style.displayName) menu bar icon")
-                            .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                            Image(systemName: style.sfSymbol)
+                                .help(style.displayName)
+                                .accessibilityLabel("\(style.displayName) menu bar icon")
+                                .tag(style)
                         }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .tint(theme.isCustom ? theme.buttonFill : theme.presentationAccent)
+                    .fixedSize()
                 }
-                .padding(12)
             }
         }
+        .formStyle(.grouped)
     }
 
-    private func appearanceThemeCard(_ option: AppTheme) -> some View {
+    private func themeSwatchButton(_ option: AppTheme) -> some View {
         let isSelected = theme.resolvedTheme == option
-        let isDark = option.colorScheme == .dark
-        let surface = isDark ? Color(red: 0.15, green: 0.16, blue: 0.19) : Color.white
-        let secondarySurface = isDark ? Color(red: 0.22, green: 0.23, blue: 0.27) : Color(red: 0.94, green: 0.94, blue: 0.97)
+        let palette = option.palette
         return Button {
             theme.currentTheme = option
         } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                VStack(spacing: 5) {
-                    HStack(spacing: 3) {
-                        Circle().fill(Color(red: 1, green: 0.38, blue: 0.35)).frame(width: 4, height: 4)
-                        Circle().fill(Color(red: 1, green: 0.76, blue: 0.22)).frame(width: 4, height: 4)
-                        Circle().fill(Color(red: 0.25, green: 0.78, blue: 0.35)).frame(width: 4, height: 4)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.top, 5)
-                    HStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 2).fill(theme.presentationAccent.opacity(0.75)).frame(width: 18, height: 29)
-                        VStack(spacing: 4) {
-                            RoundedRectangle(cornerRadius: 2).fill(secondarySurface).frame(height: 6)
-                            RoundedRectangle(cornerRadius: 2).fill(secondarySurface).frame(height: 6)
-                            RoundedRectangle(cornerRadius: 2).fill(secondarySurface).frame(height: 6)
+            VStack(alignment: .leading, spacing: 6) {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(palette?.background ?? Color(nsColor: .windowBackgroundColor))
+                    .frame(height: 36)
+                    .overlay {
+                        if palette != nil {
+                            NearbyThemeArtwork(appearance: option)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 6)
-                }
-                .frame(maxWidth: .infinity)
-                .overlay {
-                    if option.palette != nil { NearbyThemeArtwork(appearance: option) }
-                }
-                .background(option.palette?.background ?? surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+                    .overlay(alignment: .bottomLeading) {
+                        if let palette {
+                            HStack(spacing: 4) {
+                                Circle().fill(palette.accent).frame(width: 8, height: 8)
+                                Circle().fill(palette.signal).frame(width: 8, height: 8)
+                            }
+                            .padding(6)
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(isSelected ? theme.presentationAccent : Color.primary.opacity(0.14), lineWidth: isSelected ? 2 : 1)
+                    )
 
                 HStack(spacing: 4) {
-                    Text(option.rawValue).font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    Text(option.rawValue)
+                        .font(.callout.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                     Spacer(minLength: 0)
-                    if isSelected { Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(theme.presentationAccent) }
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(theme.presentationAccent)
+                    }
                 }
-                .foregroundStyle(isSelected ? theme.presentationAccent : theme.primaryText)
             }
-            .padding(6)
-            .background(isSelected ? theme.presentationAccent.opacity(0.07) : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(isSelected ? theme.presentationAccent : theme.primaryText.opacity(0.12), lineWidth: isSelected ? 1.5 : 1))
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .nearbyCardFocus()
         .accessibilityLabel("\(option.rawValue) appearance")
         .accessibilityValue(isSelected ? "Selected" : "Not selected")
     }
+}
 
-    // MARK: - About
+struct AboutSettingsPane: View {
+    var onOpenGuide: (() -> Void)? = nil
+    @ObservedObject private var theme = ThemeManager.shared
 
-    private var aboutTab: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image("BrandLogo")
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: 58, height: 58)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Nearby Drop").font(.system(size: 18, weight: .semibold, design: .rounded))
-                    Text("\(AppRelease.versionDescription) · macOS")
-                        .font(NearbyTypography.supporting).foregroundStyle(theme.secondaryText)
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 14) {
+                    Image("BrandLogo")
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 56, height: 56)
+                        .clipShape(.rect(cornerRadius: 12))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Nearby Drop")
+                            .font(.title2.weight(.semibold))
+                        Text(AppRelease.versionDescription)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
                 }
-                Spacer(minLength: 0)
+                .padding(.vertical, 4)
             }
 
-            VStack(spacing: 0) {
-                HStack(alignment: .center, spacing: 12) {
-                    Text("Updates")
-                        .font(NearbyTypography.sectionTitle)
-                    Spacer(minLength: 8)
-                    AppUpdateView()
-                        .frame(maxWidth: 310)
-                }
-                .padding(12)
-
-                settingsDivider
-
-                settingsRow(
-                    title: "Automatic updates are always on",
-                    subtitle: "Checks and downloads run in the background. Restarts wait for transfers, staged files and sharing drafts."
-                ) {
-                    Label("On", systemImage: "checkmark.circle.fill")
+            Section("Software Updates") {
+                AppUpdateView()
+                LabeledContent("Automatic Updates") {
+                    Label("Always On", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(theme.successColor)
                 }
             }
-            .nearbyCardSurface(cornerRadius: 11)
 
-            HStack(spacing: 16) {
-                resourceLinkButton("GitHub repository", icon: "arrow.up.right", url: "https://github.com/arslanbasharat-o-o/NearByDrop")
-                resourceLinkButton("Release notes", icon: "arrow.up.right", url: "https://github.com/arslanbasharat-o-o/NearByDrop/releases/latest")
-            }
-            .padding(.horizontal, 10)
-
-            settingsSection("Resources & legal") {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 7) {
-                    resourceLinkButton("Privacy policy", icon: "arrow.up.right", url: "https://arslanbasharat-o-o.github.io/NearByDrop/legal/privacy.html")
-                    resourceLinkButton("Security", icon: "arrow.up.right", url: "https://arslanbasharat-o-o.github.io/NearByDrop/legal/security.html")
-                    resourceLinkButton("Terms of use · Draft", icon: "arrow.up.right", url: "https://arslanbasharat-o-o.github.io/NearByDrop/legal/terms.html")
-                    resourceLinkButton("Open-source licenses", icon: "arrow.up.right", url: "https://arslanbasharat-o-o.github.io/NearByDrop/legal/licenses.html")
-                    resourceLinkButton("Quick start guide", icon: "arrow.up.right", action: { OnboardingWindowController.showOnboarding() })
-                    resourceLinkButton("Contact support", icon: "arrow.up.right", url: "https://github.com/arslanbasharat-o-o/NearByDrop/issues")
+            Section("Resources & Legal") {
+                resourceRow("GitHub Repository", symbol: "chevron.left.forwardslash.chevron.right", url: "https://github.com/arslanbasharat-o-o/NearByDrop")
+                resourceRow("Release Notes", symbol: "doc.text", url: "https://github.com/arslanbasharat-o-o/NearByDrop/releases/latest")
+                resourceRow("Privacy Policy", symbol: "hand.raised", url: "https://arslanbasharat-o-o.github.io/NearByDrop/legal/privacy.html")
+                resourceRow("Security Policy", symbol: "lock.shield", url: "https://arslanbasharat-o-o.github.io/NearByDrop/legal/security.html")
+                resourceRow("Terms of Use · Draft", symbol: "doc.plaintext", url: "https://arslanbasharat-o-o.github.io/NearByDrop/legal/terms.html")
+                resourceRow("Open-Source Licenses", symbol: "scroll", url: "https://arslanbasharat-o-o.github.io/NearByDrop/legal/licenses.html")
+                if let onOpenGuide {
+                    Button {
+                        onOpenGuide()
+                    } label: {
+                        LabeledContent {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        } label: {
+                            Label("Quick Start Guide", systemImage: "sparkles")
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(10)
+                resourceRow("Contact Support", symbol: "questionmark.circle", url: "https://github.com/arslanbasharat-o-o/NearByDrop/issues")
             }
-
         }
+        .formStyle(.grouped)
     }
 
-    private func resourceLinkButton(_ title: String, icon: String, url: String) -> some View {
-        resourceLinkButton(title, icon: icon) {
-            guard let destination = URL(string: url) else { return }
-            NSWorkspace.shared.open(destination)
-        }
-    }
-
-    private func resourceLinkButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                Spacer(minLength: 2)
-                Image(systemName: icon).font(.system(size: 8, weight: .semibold))
-            }
-            .foregroundStyle(theme.presentationAccent)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(.nearbyCompactQuiet)
-        .help(title)
-    }
-
-    private func openLinkButton(_ label: String, url: String) -> some View {
-        Button {
-            guard let destination = URL(string: url) else { return }
-            NSWorkspace.shared.open(destination)
-        } label: {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(theme.secondaryText)
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.nearbyCompactQuiet)
-        .help("Open \(label)")
-        .accessibilityLabel("Open \(label)")
-    }
-
-    private func settingsSection<Content: View>(
-        _ title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(NearbyTypography.sectionTitle)
-                .foregroundStyle(theme.secondaryText)
-                .padding(.horizontal, 2)
-            VStack(alignment: .leading, spacing: 0) {
-                content()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .nearbyCardSurface(cornerRadius: 12)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func settingsRow<Accessory: View>(
-        title: String,
-        subtitle: String? = nil,
-        @ViewBuilder accessory: () -> Accessory
-    ) -> some View {
-        HStack(alignment: .center, spacing: 14) {
-            VStack(alignment: .leading, spacing: subtitle == nil ? 0 : 4) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(NearbyTypography.supporting)
-                        .foregroundStyle(theme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder
+    private func resourceRow(_ title: String, symbol: String, url: String) -> some View {
+        if let destination = URL(string: url) {
+            Link(destination: destination) {
+                LabeledContent {
+                    Image(systemName: "arrow.up.forward")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                } label: {
+                    Label(title, systemImage: symbol)
+                        .foregroundStyle(.primary)
                 }
             }
-            .layoutPriority(1)
-
-            Spacer(minLength: 12)
-            accessory()
-                .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var settingsDivider: some View {
-        Divider().padding(.leading, 12)
     }
 }
 
@@ -672,18 +592,18 @@ struct SettingsView: View {
     model.launchAtLogin = true
     FeedbackManager.shared.hapticsEnabled = false
     let controller = SettingsWindowController(model: model, createWindow: false)
-    return FigmaCanvasPreview { SettingsView(model: model, controller: controller).frame(width: 820, height: 760) }
+    return FigmaCanvasPreview { SettingsView(model: model, controller: controller).frame(width: 600, height: 520) }
 }
 #Preview("Settings · Appearance") {
     let model = TransferModel.makePreviewFixture(tab: .receive)
     let controller = SettingsWindowController(model: model, createWindow: false)
     controller.selectedTab = .appearance
-    return FigmaCanvasPreview { SettingsView(model: model, controller: controller).frame(width: 820, height: 760) }
+    return FigmaCanvasPreview { SettingsView(model: model, controller: controller).frame(width: 600, height: 520) }
 }
 #Preview("Settings · About") {
     let model = TransferModel.makePreviewFixture(tab: .receive)
     let controller = SettingsWindowController(model: model, createWindow: false)
     controller.selectedTab = .about
-    return FigmaCanvasPreview { SettingsView(model: model, controller: controller).frame(width: 820, height: 760) }
+    return FigmaCanvasPreview { SettingsView(model: model, controller: controller).frame(width: 600, height: 520) }
 }
 #endif

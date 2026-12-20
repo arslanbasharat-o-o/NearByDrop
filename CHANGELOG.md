@@ -1,4 +1,13 @@
-# Unreleased
+# 2.7.0 (29)
+
+## Sharing workspace
+
+- Preserve existing themes while improving primary-action contrast, typography and stable menu bar sizing.
+- Add a resizable workspace with serial transfer queue, project sessions, local recipes, reviewed USB media import and an announcement inbox.
+- Guide recovery by failure category, revalidate queued source files and pause progression after failures or cancellation.
+- Prepare reviewed files or open USB through macOS Shortcuts.
+- Add an authenticated announcement publisher with drafts, previews, scheduling, withdrawal and verified app feeds; publisher deployment is a separate server step.
+- Exercise local file integrity, queue transitions, project persistence, recipe cancellation, publisher interoperability and existing regression tests.
 
 ## Website and operations
 

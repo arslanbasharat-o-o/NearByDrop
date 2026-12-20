@@ -52,6 +52,54 @@ final class USBModel: ObservableObject {
     @Published var lastTransferredItems: [USBItem] = []
     @Published var selectedItemIds: Set<UInt32> = []
     @Published var isChoosingFiles = false
+    @Published var mediaImportPreview = false
+    @Published var mediaImportSelection: Set<UInt32> = []
+    @Published private(set) var mediaImportSummary: String?
+    var mediaImportCandidates: [USBItem] { items.filter { !$0.folder && MediaImportSource.isMedia($0.name) } }
+
+    func reviewMediaImport() {
+        guard !busy, !mediaImportCandidates.isEmpty else { return }
+        mediaImportSelection = Set(mediaImportCandidates.map(\.id))
+        mediaImportPreview = true
+    }
+
+    func importReviewedMedia() {
+        guard !busy, !deviceName.isEmpty else { return }
+        let selected = mediaImportCandidates.filter { mediaImportSelection.contains($0.id) }
+        guard !selected.isEmpty else { return }
+        let context = deviceName + "/" + String(storage) + "/" + path.map(\.name).joined(separator: "/")
+        let sources = selected.map { MediaImportSource(id: $0.id, name: $0.name, bytes: $0.size, key: context + "/" + $0.name) }
+        let destination = NearbyConnectionManager.downloadDirectory
+        mediaImportPreview = false
+        prepareTransfer("Reading and verifying selected media…", items: selected)
+        queue.async {
+            let result = Result {
+                let directory = try WorkspaceFiles.privateDirectory("Media Imports")
+                return try MediaImporter.run(sources: sources, destination: destination,
+                    ledgerFile: directory.appendingPathComponent("receipts.json"),
+                    cancelled: { self.bridge.cancelRequested },
+                    fetch: { item, scratch in try self.bridge.download(item.id, name: item.name, directory: scratch) })
+            }
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let error): self.fail(error)
+                case .success(let summary):
+                    if summary.cancelled { self.finishOperational(.cancelled, error: .cancelled) }
+                    else if summary.error != nil { self.finishOperational(.failed, error: .fileAccess) }
+                    self.busy = false; self.transferring = false
+                    self.mediaImportSummary = summary.message; self.message = summary.message
+                    self.error = summary.error
+                    self.lastDownloadedURL = summary.saved.last
+                    if let project = (NSApp.delegate as? AppDelegate)?.model.activeProject {
+                        for url in summary.saved {
+                            WorkspaceLibrary.shared.record(projectID: project.id, name: url.lastPathComponent,
+                                detail: "USB media import", url: url)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     private let bridge = NDUSBTransfer()
     private let queue = DispatchQueue(label: "NearByDrop.USB", qos: .userInitiated)
@@ -424,9 +472,9 @@ final class USBModel: ObservableObject {
         queue.async { self.bridge.close() }
         deviceName = ""; storage = 0; storages = []; items = []; path = []; message = ""; error = nil; selectedItemIds.removeAll()
     }
-    private func finishOperational(_ outcome: OperationalOutcome) {
+    private func finishOperational(_ outcome: OperationalOutcome, error: OperationalError? = nil) {
         guard operationalContext?.finish(outcome) == true else { return }
-        UsageAnalytics.recordOperational(.usbFinished, context: operationalContext, error: outcome == .failed ? .other : outcome == .cancelled ? .cancelled : .none)
+        UsageAnalytics.recordOperational(.usbFinished, context: operationalContext, error: error ?? (outcome == .failed ? .other : outcome == .cancelled ? .cancelled : .none))
     }
     private func fail(_ error: Error, prefix: String = "") {
         let cancelled = bridge.cancelRequested
@@ -444,15 +492,61 @@ final class USBModel: ObservableObject {
     }
 }
 
+private struct NativeSearchField: NSViewRepresentable {
+    @Binding var text: String
+    var placeholder: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = placeholder
+        field.sendsWholeSearchString = false
+        field.sendsSearchStringImmediately = true
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ nsView: NSSearchField, context: Context) {
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+        nsView.placeholderString = placeholder
+    }
+
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        @Binding var text: String
+
+        init(text: Binding<String>) {
+            _text = text
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSSearchField else { return }
+            if text != field.stringValue {
+                text = field.stringValue
+            }
+        }
+    }
+}
+
 struct USBView: View {
     @ObservedObject var usb: USBModel
     let files: [URL]
     let chooseFiles: () -> Void
-    var horizontalPadding: CGFloat = 14
-    var bottomPadding: CGFloat = 10
+    var horizontalPadding: CGFloat = NearbyWindowMetrics.popoverPadding
+    var topPadding: CGFloat = NearbyWindowMetrics.popoverPadding
+    var bottomPadding: CGFloat = NearbyWindowMetrics.popoverPadding
+    var showsInlineSearch: Bool = true
 
     @ObservedObject private var theme = ThemeManager.shared
     @State private var isDropTargeted = false
+
+    private var primaryTint: Color {
+        theme.isCustom ? theme.buttonFill : theme.presentationAccent
+    }
 
     private var isDiscovery: Bool {
         usb.deviceName.isEmpty && usb.busy && usb.message.localizedCaseInsensitiveContains("looking")
@@ -476,11 +570,17 @@ struct USBView: View {
     var body: some View {
         Group {
             if usb.transferring {
-                transferProgressView
+                CenteredScrollView(alignment: .top) {
+                    transferProgressView
+                }
             } else if let error = usb.error {
-                transferFailureView(error: error)
+                CenteredScrollView(alignment: .center) {
+                    transferFailureView(error: error)
+                }
             } else if usb.lastDownloadedURL != nil {
-                transferCompleteView
+                CenteredScrollView(alignment: .center) {
+                    transferCompleteView
+                }
             } else if usb.deviceName.isEmpty && usb.busy {
                 discoveryView
             } else if usb.deviceName.isEmpty {
@@ -490,7 +590,7 @@ struct USBView: View {
             }
         }
         .padding(.horizontal, horizontalPadding)
-        .padding(.top, 10)
+        .padding(.top, topPadding)
         .padding(.bottom, bottomPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
@@ -499,186 +599,243 @@ struct USBView: View {
     }
 
     private var discoveryView: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(spacing: 12) {
             Text("Connect over USB")
-                .font(.system(size: 16, weight: .semibold))
-            Spacer(minLength: 2)
-            VStack(spacing: 9) {
-                ProgressView().controlSize(.regular)
-                    .frame(width: 48, height: 48)
-                    .background(theme.presentationAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                Text(isDiscovery ? "Looking for a phone…" : "Connecting to your phone…")
-                    .font(.system(size: 13, weight: .semibold))
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            ContentUnavailableView {
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.regular)
+                    Text(isDiscovery ? "Looking for a Phone…" : "Connecting to Your Phone…")
+                }
             }
-            .frame(maxWidth: .infinity)
-            Spacer(minLength: 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
             if isDiscovery {
-                Button("Cancel search", role: .cancel, action: usb.cancelDiscovery)
-                    .buttonStyle(.nearbyFullWidthSecondary)
-                    .frame(maxWidth: .infinity)
+                Button(role: .cancel, action: usb.cancelDiscovery) {
+                    Text("Cancel Search")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
         }
-        .padding(.horizontal, 2)
     }
 
     private var noDeviceView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Connect over USB")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                Spacer(minLength: 4)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Connect over USB")
+                    .font(.headline)
+                Spacer()
                 Button(action: usb.refresh) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 28, height: 28)
+                    Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.nearbyCompactSecondary)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
                 .help("Refresh USB devices")
                 .accessibilityLabel("Refresh USB devices")
                 .disabled(usb.busy)
             }
 
-            Spacer(minLength: 2)
-            VStack(spacing: 6) {
-                Image(systemName: "cable.connector")
-                    .font(.system(size: 28, weight: .regular))
-                    .foregroundStyle(theme.presentationAccent)
-                    .frame(width: 54, height: 54)
-                    .background(theme.presentationAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .accessibilityHidden(true)
-                Text(usb.devices.isEmpty ? "No Android phone detected" : "Choose your phone")
-                    .font(.system(size: 14, weight: .semibold))
-            }
-            .frame(maxWidth: .infinity)
+            if usb.devices.isEmpty {
+                ContentUnavailableView {
+                    Label("No Android Phone Detected", systemImage: "cable.connector")
+                } actions: {
+                    Button("Search", action: usb.refresh)
+                        .buttonStyle(.borderedProminent)
+                        .tint(primaryTint)
+                        .controlSize(.large)
+                        .disabled(usb.busy)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Text("Choose Your Phone")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
 
-            if !usb.devices.isEmpty {
-                VStack(spacing: 5) {
-                    ForEach(usb.devices, id: \.id) { device in
-                        Button { usb.connect(device.id, name: device.name) } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "iphone")
-                                    .foregroundStyle(theme.presentationAccent)
-                                Text(device.name).font(.system(size: 10, weight: .medium)).foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(theme.secondaryText)
+                GroupBox {
+                    let phoneRows = VStack(spacing: 0) {
+                        ForEach(Array(usb.devices.enumerated()), id: \.element.id) { index, device in
+                            Button {
+                                usb.connect(device.id, name: device.name)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "iphone")
+                                        .font(.title3)
+                                        .foregroundStyle(theme.presentationAccent)
+                                        .frame(width: 24)
+                                    Text(device.name)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
                             }
-                            .padding(8)
-                            .nearbyControlSurface(cornerRadius: 10)
-                         }
-                         .buttonStyle(.plain)
-                        .accessibilityLabel("Connect to \(device.name)")
-                        .accessibilityHint("Browse files on this phone")
-                         .disabled(usb.busy)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Connect to \(device.name)")
+                            .accessibilityHint("Browse files on this phone")
+                            .disabled(usb.busy)
+                            if index < usb.devices.count - 1 { Divider() }
+                        }
+                    }
+                    .padding(4)
+
+                    if usb.devices.count > 4 {
+                        ScrollView(showsIndicators: false) {
+                            phoneRows
+                        }
+                        .frame(maxHeight: 200)
+                    } else {
+                        phoneRows
                     }
                 }
-            }
 
-            Spacer(minLength: 2)
-            HStack(spacing: 8) {
-                Button("Refresh") { usb.refresh() }
-                    .buttonStyle(.nearbyFullWidthSecondary)
-                    .frame(maxWidth: .infinity)
-                    .disabled(usb.busy)
-                Button("Search") { usb.refresh() }
-                    .buttonStyle(.nearbyFullWidthPrimary)
-                    .frame(maxWidth: .infinity)
-                    .disabled(usb.busy || !usb.devices.isEmpty)
+                Spacer(minLength: 0)
+
+                Button(action: usb.refresh) {
+                    Text("Refresh")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(usb.busy)
             }
         }
     }
 
     private var browserView: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                 Image(systemName: "cable.connector").foregroundStyle(theme.presentationAccent)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                Text(usb.deviceName).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Text("Connected · \(usb.storages.first(where: { $0.id == usb.storage })?.name ?? "Phone storage")")
-                    .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText).lineLimit(1)
+        VStack(alignment: .leading, spacing: 8) {
+            GroupBox {
+                LabeledContent {
+                    Button("Disconnect", action: usb.disconnect)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(usb.busy)
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(usb.deviceName)
+                                .font(.callout.weight(.semibold))
+                                .lineLimit(1)
+                            Text("Connected · \(usb.storages.first(where: { $0.id == usb.storage })?.name ?? "Phone storage")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    } icon: {
+                        Image(systemName: "cable.connector")
+                            .foregroundStyle(theme.presentationAccent)
+                    }
                 }
-                Spacer(minLength: 3)
-                Button("Disconnect", action: usb.disconnect)
-                    .buttonStyle(.nearbyCompactQuiet)
-                    .disabled(usb.busy)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .nearbyCardSurface(cornerRadius: 9)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 Button(action: usb.back) {
-                    Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold)).frame(width: 22, height: 22)
+                    Image(systemName: "chevron.left")
                 }
-                .buttonStyle(.nearbyCompactSecondary).disabled(usb.path.isEmpty || usb.busy)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(usb.path.isEmpty || usb.busy)
+                .accessibilityLabel("Back")
+
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
-                if usb.path.isEmpty {
-                    Picker("Storage", selection: $usb.storage) {
-                        ForEach(usb.storages, id: \.id) { Text($0.name).tag($0.id) }
-                    }
-                    .labelsHidden().controlSize(.small).disabled(usb.busy)
-                    .onChange(of: usb.storage) { _, _ in usb.load() }
-                } else {
-                    Button(usb.storages.first(where: { $0.id == usb.storage })?.name ?? "Phone storage", action: usb.jumpToRoot)
-                        .buttonStyle(.nearbyCompactQuiet)
-                    ForEach(Array(usb.path.enumerated()), id: \.offset) { index, segment in
-                        Image(systemName: "chevron.right").font(.system(size: 7)).foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
-                        if index == usb.path.count - 1 {
-                            Text(segment.name).font(.system(size: 10, weight: .semibold)).lineLimit(1)
+                        if usb.path.isEmpty {
+                            Picker("Storage", selection: $usb.storage) {
+                                ForEach(usb.storages, id: \.id) { Text($0.name).tag($0.id) }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .controlSize(.small)
+                            .disabled(usb.busy)
+                            .onChange(of: usb.storage) { _, _ in usb.load() }
                         } else {
-                            Button(segment.name) { usb.jumpTo(index: index) }
-                                .buttonStyle(.nearbyCompactQuiet)
+                            Button(usb.storages.first(where: { $0.id == usb.storage })?.name ?? "Phone storage", action: usb.jumpToRoot)
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                            ForEach(Array(usb.path.enumerated()), id: \.offset) { index, segment in
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                                if index == usb.path.count - 1 {
+                                    Text(segment.name)
+                                        .font(.callout.weight(.semibold))
+                                        .lineLimit(1)
+                                } else {
+                                    Button(segment.name) { usb.jumpTo(index: index) }
+                                        .buttonStyle(.borderless)
+                                        .controlSize(.small)
+                                }
+                            }
                         }
                     }
                 }
-                    }
-                }
+
                 Spacer(minLength: 0)
+
                 if !usb.items.isEmpty {
-                    Button(usb.selectedItemIds.isEmpty ? "Select shown" : "Clear selection") {
+                    Button(usb.selectedItemIds.isEmpty ? "Select Shown" : "Clear") {
                         usb.selectedItemIds.isEmpty ? usb.selectAll() : usb.deselectAll()
                     }
-                    .buttonStyle(.nearbyCompactQuiet)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
                 }
             }
 
-            HStack {
-                TextField("Filter this folder", text: $usb.folderQuery).textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("Filter the loaded phone folder")
+            HStack(spacing: 8) {
+                if showsInlineSearch {
+                    NativeSearchField(text: $usb.folderQuery, placeholder: "Filter this folder")
+                        .frame(height: 24)
+                        .accessibilityLabel("Filter the loaded phone folder")
+                } else {
+                    Spacer()
+                }
                 Picker("Sort", selection: $usb.folderSort) {
                     ForEach(FolderSort.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().frame(width: 115)
-            }.disabled(usb.busy)
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 2) {
-                    ForEach(usb.visibleItems) { item in
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .frame(width: 140)
+            }
+            .disabled(usb.busy)
+
+            Group {
+                if usb.busy {
+                    ContentUnavailableView {
+                        VStack(spacing: 8) {
+                            ProgressView()
+                            Text(usb.message.isEmpty ? "Loading Files…" : usb.message)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if usb.visibleItems.isEmpty {
+                    ContentUnavailableView {
+                        Label(usb.items.isEmpty ? "This Folder Is Empty" : "No Matching Files", systemImage: "folder")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(usb.visibleItems) { item in
                         usbItemRow(item)
                     }
-                    if usb.visibleItems.isEmpty && !usb.busy {
-                        VStack(spacing: 6) {
-                            Image(systemName: "folder").font(.system(size: 22)).foregroundStyle(.tertiary)
-                            Text(usb.items.isEmpty ? "This folder is empty" : "No matching files in this folder").font(NearbyTypography.supporting).foregroundStyle(theme.secondaryText)
-                        }
-                        .frame(maxWidth: .infinity).padding(18)
-                    }
-                    if usb.busy {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text(usb.message.isEmpty ? "Loading files…" : usb.message)
-                                .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
-                        }
-                        .frame(maxWidth: .infinity).padding(8)
-                    }
+                    .listStyle(.bordered(alternatesRowBackgrounds: true))
                 }
-                .padding(5)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .nearbyControlSurface(cornerRadius: 9)
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(isDropTargeted ? theme.presentationAccent : Color.primary.opacity(0.10), lineWidth: 1))
+            .overlay {
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                }
+            }
             .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
 
             HStack(spacing: 8) {
@@ -686,18 +843,23 @@ struct USBView: View {
                     usb.downloadSelected()
                 } label: {
                     Label(usb.selectedItemIds.isEmpty ? "Download to Mac" : "Download \(usb.selectedItemIds.count) to Mac", systemImage: "arrow.down.to.line")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.nearbyCompactFullWidthPrimary)
+                .buttonStyle(.borderedProminent)
+                .tint(primaryTint)
                 .disabled(usb.busy || usb.selectedItemIds.isEmpty)
 
                 Button {
                     if files.isEmpty { usb.chooseAndUploadFiles() } else { usb.upload(files) }
                 } label: {
-                    Label("Upload files to phone", systemImage: "arrow.up.to.line")
+                    Label("Upload Files…", systemImage: "arrow.up.to.line")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.nearbyCompactFullWidthSecondary)
+                .buttonStyle(.bordered)
                 .disabled(usb.busy)
             }
         }
@@ -706,43 +868,60 @@ struct USBView: View {
     private func usbItemRow(_ item: USBItem) -> some View {
         let icon = fileIconInfo(for: item.name, isFolder: item.folder)
         let selected = usb.selectedItemIds.contains(item.id)
-        return HStack(spacing: 6) {
-            Button { usb.toggleSelection(item.id) } label: {
-                Image(systemName: selected ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 11)).foregroundStyle(selected ? theme.presentationAccent : Color.secondary.opacity(0.55))
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(selected ? "Deselect \(item.name)" : "Select \(item.name)")
+        return HStack(spacing: 8) {
+            Toggle(
+                selected ? "Deselect \(item.name)" : "Select \(item.name)",
+                isOn: Binding(
+                    get: { usb.selectedItemIds.contains(item.id) },
+                    set: { _ in usb.toggleSelection(item.id) }
+                )
+            )
+            .toggleStyle(.checkbox)
+            .tint(primaryTint)
+            .labelsHidden()
 
-            Image(systemName: icon.icon).font(.system(size: 11)).foregroundStyle(icon.color).frame(width: 14)
+            Image(systemName: icon.icon)
+                .foregroundStyle(icon.color)
+                .frame(width: 16)
                 .accessibilityHidden(true)
+
             Button {
                 if item.folder { usb.enter(item) } else { usb.toggleSelection(item.id) }
             } label: {
-                Text(item.name).font(.system(size: 10, weight: item.folder ? .medium : .regular)).lineLimit(1).truncationMode(.middle)
-                    .foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
+                Text(item.name)
+                    .font(.callout.weight(item.folder ? .medium : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Spacer(minLength: 2)
+
+            Spacer(minLength: 4)
+
             if !item.folder {
                 Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: item.size), countStyle: .file))
-                    .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
-            }
-            if item.folder {
-                Button { usb.enter(item) } label: { Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)) }
-                    .buttonStyle(.nearbyCompactQuiet)
-                    .help("Open folder")
-                    .accessibilityLabel("Open \(item.name)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            } else {
+                Button { usb.enter(item) } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.borderless)
+                .help("Open folder")
+                .accessibilityLabel("Open \(item.name)")
             }
         }
-        .padding(.horizontal, 6).padding(.vertical, 5)
-        .background(selected ? theme.presentationAccent.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.vertical, 1)
         .contextMenu {
             if item.folder {
                 Button("Open Folder") { usb.enter(item) }
                 Button("Download Folder to Mac") { usb.downloadFolder(item) }
-                Button("Upload Files to this Folder…") { usb.chooseAndUploadFiles(to: item) }
+                Button("Upload Files to This Folder…") { usb.chooseAndUploadFiles(to: item) }
             } else {
                 Button("Download to Mac") { usb.download(item) }
                 Button("Save As…") { usb.saveItemAs(item) }
@@ -752,98 +931,162 @@ struct USBView: View {
     }
 
     private var transferProgressView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(usb.message.hasPrefix("Receiving") ? "Downloading \(transferItems.count) item\(transferItems.count == 1 ? "" : "s")" : "Sending files to phone")
-                .font(.system(size: 15, weight: .semibold))
-            Text(usb.deviceName).font(.system(size: 10)).foregroundStyle(theme.secondaryText)
-            transferFileCard(transferItems)
-            HStack {
-                Text("\(Int(usb.progress * 100))%")
-                    .font(.system(size: 10, weight: .semibold)).monospacedDigit()
-                Spacer()
-                Text("\(TransferModel.formatBytes(Int64(Double(transferSize) * usb.progress))) of \(TransferModel.formatBytes(Int64(clamping: transferSize)))")
-                    .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText).monospacedDigit()
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(usb.message.hasPrefix("Receiving") ? "Downloading \(transferItems.count) item\(transferItems.count == 1 ? "" : "s")" : "Sending Files to Phone")
+                    .font(.title3.weight(.semibold))
+                Text(usb.deviceName)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
-            ProgressView(value: usb.progress)
-                .tint(theme.presentationAccent)
-                .accessibilityLabel("USB transfer progress")
-                .accessibilityValue("\(Int(usb.progress * 100)) percent")
+
+            transferFileCard(transferItems)
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("\(Int(usb.progress * 100))%")
+                            .font(.callout.weight(.semibold))
+                            .monospacedDigit()
+                        Spacer()
+                        Text("\(TransferModel.formatBytes(Int64(Double(transferSize) * usb.progress))) of \(TransferModel.formatBytes(Int64(clamping: transferSize)))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    ProgressView(value: usb.progress)
+                        .progressViewStyle(.linear)
+                        .tint(theme.presentationAccent)
+                        .accessibilityLabel("USB transfer progress")
+                        .accessibilityValue("\(Int(usb.progress * 100)) percent")
+                }
+            }
+
             Spacer(minLength: 0)
-            Button("Cancel transfer", role: .cancel, action: usb.cancel)
-                .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
+
+            Button(role: .cancel, action: usb.cancel) {
+                Text("Cancel Transfer")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
         }
     }
 
     private var transferCompleteView: some View {
-        VStack(spacing: 8) {
-            Spacer(minLength: 1)
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 31)).foregroundStyle(theme.successColor)
+        VStack(spacing: 12) {
+            Spacer(minLength: 4)
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 40))
+                .foregroundStyle(theme.successColor)
                 .accessibilityHidden(true)
-            Text("Transfer complete").font(.system(size: 15, weight: .semibold))
+            Text("Transfer Complete")
+                .font(.title3.weight(.semibold))
             Text("\(usb.message) · \(usb.deviceName)")
-                .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText).multilineTextAlignment(.center)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             transferFileCard(transferItems)
-            Button("Show in Finder") {
-                if let url = usb.lastDownloadedURL, FileManager.default.fileExists(atPath: url.path) {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                } else { TransferModel.openDownloads() }
+            VStack(spacing: 8) {
+                Button {
+                    if let url = usb.lastDownloadedURL, FileManager.default.fileExists(atPath: url.path) {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } else {
+                        TransferModel.openDownloads()
+                    }
+                } label: {
+                    Text("Show in Finder")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(primaryTint)
+                .controlSize(.large)
+
+                Button {
+                    usb.lastDownloadedURL = nil
+                    usb.lastTransferredItems = []
+                } label: {
+                    Text("Back to Phone")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
-            .buttonStyle(.nearbyFullWidthPrimary).frame(maxWidth: .infinity)
-            Button("Back to phone") {
-                usb.lastDownloadedURL = nil
-                usb.lastTransferredItems = []
-            }
-            .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
-            Spacer(minLength: 1)
+            Spacer(minLength: 4)
         }
     }
 
     private func transferFailureView(error: String) -> some View {
-        VStack(spacing: 8) {
-            Spacer(minLength: 1)
-            Image(systemName: "cable.connector.slash").font(.system(size: 28)).foregroundStyle(.orange)
+        VStack(spacing: 12) {
+            Spacer(minLength: 4)
+            Image(systemName: "cable.connector.slash")
+                .font(.system(size: 36))
+                .foregroundStyle(.orange)
                 .accessibilityHidden(true)
-            Text("Transfer failed").font(.system(size: 15, weight: .semibold))
-            Text(error).font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText).multilineTextAlignment(.center)
-            if !transferItems.isEmpty { transferFileCard(transferItems) }
-            Spacer(minLength: 0)
+            Text("Transfer Failed")
+                .font(.title3.weight(.semibold))
+            Text(error)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            if !transferItems.isEmpty {
+                transferFileCard(transferItems)
+            }
+            Spacer(minLength: 4)
             HStack(spacing: 8) {
-                Button("Back to devices") {
+                Button {
                     usb.disconnect()
                     usb.error = nil
                     usb.lastDownloadedURL = nil
                     usb.refresh()
+                } label: {
+                    Text("Back to Devices")
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.nearbyFullWidthSecondary).frame(maxWidth: .infinity)
-                Button("Try again") { retryTransfer() }
-                    .buttonStyle(.nearbyFullWidthPrimary).frame(maxWidth: .infinity)
-                    .disabled(transferItems.isEmpty || usb.deviceName.isEmpty)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+
+                Button {
+                    retryTransfer()
+                } label: {
+                    Text("Try Again")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(primaryTint)
+                .controlSize(.large)
+                .disabled(transferItems.isEmpty || usb.deviceName.isEmpty)
             }
-            .frame(maxWidth: .infinity)
         }
     }
 
     private func transferFileCard(_ items: [USBItem]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(items.prefix(3).enumerated()), id: \.offset) { index, item in
-                HStack(spacing: 7) {
-                    Image(systemName: fileIconInfo(for: item.name, isFolder: item.folder).icon)
-                        .font(.system(size: 11)).foregroundStyle(theme.presentationAccent).frame(width: 25, height: 27)
-                        .background(theme.presentationAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(item.name).font(.system(size: 10, weight: .medium)).lineLimit(1)
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: item.size), countStyle: .file))
-                            .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
+        GroupBox {
+            VStack(spacing: 0) {
+                ForEach(Array(items.prefix(3).enumerated()), id: \.offset) { index, item in
+                    let icon = fileIconInfo(for: item.name, isFolder: item.folder)
+                    HStack(spacing: 8) {
+                        Image(systemName: icon.icon)
+                            .foregroundStyle(icon.color)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.name)
+                                .font(.callout.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: item.size), countStyle: .file))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Spacer(minLength: 4)
                     }
-                    Spacer(minLength: 2)
+                    .padding(.vertical, 4)
+                    if index < min(items.count, 3) - 1 { Divider() }
                 }
-                .padding(.horizontal, 7).padding(.vertical, 5)
-                if index < min(items.count, 3) - 1 { Divider().padding(.leading, 39) }
             }
+            .padding(4)
         }
-        .nearbyControlSurface(cornerRadius: 9)
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.primary.opacity(0.10), lineWidth: 1))
     }
 
     private func retryTransfer() {

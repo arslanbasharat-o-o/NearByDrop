@@ -31,3 +31,7 @@ RELEASE-VERIFICATION*.md
 audit-output/
 *.profraw
 
+
+# Private announcement publisher material (deploy separately)
+nearbydrop-announcement.key
+nearbydrop-dashboard-setup.token

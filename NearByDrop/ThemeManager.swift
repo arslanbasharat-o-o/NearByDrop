@@ -1,183 +1,36 @@
 import Cocoa
 import SwiftUI
 
-/// Shared type roles for the compact menu bar UI and its companion windows.
-/// Keep the system face so text remains native to macOS in both appearances.
-enum NearbyTypography {
-    static let pageTitle = Font.system(size: 22, weight: .semibold, design: .rounded)
-    static let screenTitle = Font.system(size: 18, weight: .semibold, design: .rounded)
-    static let sectionTitle = Font.system(size: 14, weight: .semibold, design: .rounded)
-    static let prominentBody = Font.system(size: 13, weight: .medium)
-    static let body = Font.system(size: 12, weight: .regular)
-    static let supporting = Font.system(size: 11, weight: .regular)
-    static let metadata = Font.system(size: 10, weight: .regular)
-    static let emphasizedMetadata = Font.system(size: 10, weight: .medium)
-    static let action = Font.system(size: 12, weight: .semibold)
-}
-
 enum PreviewRuntime {
     static var isSwiftUIPreviews: Bool {
 #if DEBUG
         ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+            || ProcessInfo.processInfo.environment["NEARBYDROP_DESIGN_PREVIEW"] == "1"
 #else
         false
 #endif
     }
 }
 
-struct NearbyCardSurface: ViewModifier {
-    var cornerRadius: CGFloat = 12
-    @ObservedObject private var theme = ThemeManager.shared
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .background {
-                shape
-                    .fill(theme.cardSurface)
-                    .overlay {
-                        if theme.isCustom {
-                            shape.fill(LinearGradient(colors: [theme.signalColor.opacity(0.07), .clear], startPoint: .topTrailing, endPoint: .bottomLeading))
-                        }
-                    }
+/// Select readable ink for the actual accent/surface pair, including bright system accents.
+enum NearbyButtonInk {
+    static func color(fill: Color, surface: Color, opacity: Double = 1, dark: Bool) -> Color {
+        var useBlack = false
+        NSAppearance(named: dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+            guard let foreground = NSColor(fill).usingColorSpace(.sRGB),
+                  let background = NSColor(surface).usingColorSpace(.sRGB) else { return }
+            func linear(_ value: Double) -> Double {
+                value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
             }
-            .overlay(shape.stroke(contrast == .increased ? theme.primaryText.opacity(0.65) : theme.surfaceBorder, lineWidth: 1))
-    }
-}
-
-struct NearbyControlSurface: ViewModifier {
-    var cornerRadius: CGFloat = 10
-    @ObservedObject private var theme = ThemeManager.shared
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content.background {
-            shape
-                .fill(theme.cardSurface)
-                .overlay(shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.055 : 0)))
+            let alpha = min(1, max(0, opacity))
+            let r = foreground.redComponent * alpha + background.redComponent * (1 - alpha)
+            let g = foreground.greenComponent * alpha + background.greenComponent * (1 - alpha)
+            let b = foreground.blueComponent * alpha + background.blueComponent * (1 - alpha)
+            let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+            useBlack = (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05)
         }
+        return useBlack ? .black : .white
     }
-}
-
-extension View {
-    func nearbyCardSurface(cornerRadius: CGFloat = 12) -> some View {
-        modifier(NearbyCardSurface(cornerRadius: cornerRadius))
-    }
-
-    func nearbyControlSurface(cornerRadius: CGFloat = 10) -> some View {
-        modifier(NearbyControlSurface(cornerRadius: cornerRadius))
-    }
-}
-
-enum NearbyButtonVariant: Equatable {
-    case primary
-    case secondary
-    case quiet
-    case destructive
-}
-
-enum NearbyButtonSize: Equatable {
-    case regular
-    case compact
-
-    var minimumHeight: CGFloat { self == .regular ? 36 : 30 }
-    var horizontalPadding: CGFloat { self == .regular ? 14 : 10 }
-    var fontSize: CGFloat { self == .regular ? 12 : 11 }
-}
-
-struct NearbyButtonStyle: ButtonStyle {
-    let variant: NearbyButtonVariant
-    var size: NearbyButtonSize = .regular
-    var expandsToFill = false
-
-    @ObservedObject private var theme = ThemeManager.shared
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.isFocused) private var isFocused
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
-
-    init(_ variant: NearbyButtonVariant, size: NearbyButtonSize = .regular, expandsToFill: Bool = false) {
-        self.variant = variant
-        self.size = size
-        self.expandsToFill = expandsToFill
-    }
-
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: size == .regular ? 10 : 8, style: .continuous)
-        configuration.label
-            .frame(maxWidth: expandsToFill ? .infinity : nil)
-            .font(size == .regular ? NearbyTypography.action : .system(size: size.fontSize, weight: .medium))
-            .foregroundStyle(foregroundColor)
-            .padding(.horizontal, size.horizontalPadding)
-            .frame(minHeight: size.minimumHeight)
-            .background {
-                shape
-                    .fill(fillColor(isPressed: configuration.isPressed))
-                    .overlay(shape.stroke(borderColor, lineWidth: borderWidth))
-            }
-            .overlay {
-                if isFocused {
-                    shape.stroke(theme.presentationAccent.opacity(0.78), lineWidth: 2)
-                }
-            }
-            .clipShape(shape)
-            .opacity(isEnabled ? 1 : 0.48)
-            .scaleEffect(reduceMotion ? 1 : (configuration.isPressed ? 0.985 : 1))
-            .onHover { hovering = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
-    }
-
-    private var foregroundColor: Color {
-        switch variant {
-        case .primary: return .white
-        case .secondary: return theme.primaryText
-        case .quiet: return theme.secondaryText
-        case .destructive: return theme.errorColor
-        }
-    }
-
-    private func fillColor(isPressed: Bool) -> Color {
-        switch variant {
-        case .primary:
-            return theme.buttonFill.opacity(isEnabled ? (isPressed ? 0.86 : (hovering ? 0.92 : 1)) : 0.55)
-        case .secondary:
-            return theme.presentationAccent.opacity(isPressed ? 0.20 : (hovering ? 0.14 : 0.08))
-        case .quiet:
-            return isPressed || hovering ? theme.presentationAccent.opacity(0.12) : .clear
-        case .destructive:
-            return theme.errorColor.opacity(colorScheme == .dark ? (isPressed ? 0.26 : 0.18) : (isPressed ? 0.16 : 0.08))
-        }
-    }
-
-    private var borderColor: Color {
-        switch variant {
-        case .primary, .quiet: return .clear
-        case .secondary: return Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.07)
-        case .destructive: return Color.red.opacity(0.22)
-        }
-    }
-
-    private var borderWidth: CGFloat { variant == .primary || variant == .quiet ? 0 : 1 }
-}
-
-extension ButtonStyle where Self == NearbyButtonStyle {
-    static var nearbyPrimary: Self { NearbyButtonStyle(.primary) }
-    static var nearbyCompactPrimary: Self { NearbyButtonStyle(.primary, size: .compact) }
-    static var nearbySecondary: Self { NearbyButtonStyle(.secondary) }
-    static var nearbyCompactSecondary: Self { NearbyButtonStyle(.secondary, size: .compact) }
-    static var nearbyQuiet: Self { NearbyButtonStyle(.quiet) }
-    static var nearbyCompactQuiet: Self { NearbyButtonStyle(.quiet, size: .compact) }
-    static var nearbyDestructive: Self { NearbyButtonStyle(.destructive) }
-    static var nearbyCompactDestructive: Self { NearbyButtonStyle(.destructive, size: .compact) }
-    static var nearbyFullWidthPrimary: Self { NearbyButtonStyle(.primary, expandsToFill: true) }
-    static var nearbyFullWidthSecondary: Self { NearbyButtonStyle(.secondary, expandsToFill: true) }
-    static var nearbyCompactFullWidthPrimary: Self { NearbyButtonStyle(.primary, size: .compact, expandsToFill: true) }
-    static var nearbyCompactFullWidthSecondary: Self { NearbyButtonStyle(.secondary, size: .compact, expandsToFill: true) }
 }
 
 enum AppTheme: String, CaseIterable, Identifiable {
@@ -507,7 +360,7 @@ struct ViceNightsHeader: View {
         Canvas { context, size in
             Self.draw(in: &context, size: size)
         }
-        .opacity(contrast == .increased ? 0.12 : 0.32)
+        .opacity(contrast == .increased ? 0.12 : 0.24)
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -515,8 +368,8 @@ struct ViceNightsHeader: View {
 
     // Bound type inference for the older compiler used by the Intel runner.
     private static func draw(in context: inout GraphicsContext, size: CGSize) {
-        // Keep the left side quiet behind the app name and device name.
-        let horizon = CGPoint(x: size.width * 0.78, y: size.height * 0.45)
+        // Keep the left side quiet behind the app name and the right side clear of the status badge.
+        let horizon = CGPoint(x: size.width * 0.58, y: size.height * 0.48)
         let sun = CGRect(x: horizon.x - 25, y: horizon.y - 25, width: 50, height: 50)
         context.fill(Path(ellipseIn: sun), with: .linearGradient(
             Gradient(colors: [ViceNightsPalette.pink, Color(red: 1, green: 0.48, blue: 0.30)]),
@@ -525,7 +378,7 @@ struct ViceNightsHeader: View {
             let stripe = CGRect(x: sun.minX, y: sun.midY + offset, width: sun.width, height: 3)
             context.fill(Path(stripe), with: .color(ViceNightsPalette.background))
         }
-        let palms: [(CGFloat, CGFloat)] = [(0.92, 1.0), (0.63, 0.65)]
+        let palms: [(CGFloat, CGFloat)] = [(0.74, 0.92), (0.44, 0.65)]
         let angles: [CGFloat] = [-2.9, -2.3, -1.6, -0.9, -0.25, 0.4]
         for (x, scale) in palms {
             let crown = CGPoint(x: size.width * x, y: size.height * (1 - 0.74 * scale))
@@ -643,31 +496,76 @@ struct NearbyThemeArtwork: View {
     }
 }
 
-struct NearbyWindowSurface: ViewModifier {
-    @ObservedObject private var theme = ThemeManager.shared
-    @Environment(\.colorScheme) private var inheritedScheme
-    func body(content: Content) -> some View {
-        content.foregroundStyle(theme.primaryText)
-            .tint(theme.presentationAccent)
-            .background(theme.windowSurface)
-            .environment(\.colorScheme, theme.resolvedTheme.colorScheme ?? inheritedScheme)
-            .preferredColorScheme(theme.resolvedTheme.colorScheme)
+private struct NonVibrantOpaqueBackground: NSViewRepresentable {
+    let color: Color
+
+    func makeNSView(context: Context) -> OpaqueColorNSView {
+        let view = OpaqueColorNSView()
+        view.fillColor = NSColor(color)
+        return view
     }
-}
 
-extension View {
-    func nearbyThemedWindow() -> some View { modifier(NearbyWindowSurface()) }
-}
+    func updateNSView(_ nsView: OpaqueColorNSView, context: Context) {
+        let updated = NSColor(color)
+        if nsView.fillColor != updated {
+            nsView.fillColor = updated
+            nsView.needsDisplay = true
+        }
+    }
 
-struct NearbyCardFocus: ViewModifier {
-    @FocusState private var focused: Bool
-    @ObservedObject private var theme = ThemeManager.shared
-    func body(content: Content) -> some View {
-        content.focused($focused).overlay {
-            if focused { RoundedRectangle(cornerRadius: 10).stroke(theme.presentationAccent, lineWidth: 2).allowsHitTesting(false) }
+    final class OpaqueColorNSView: NSView {
+        var fillColor: NSColor = .windowBackgroundColor {
+            didSet {
+                wantsLayer = true
+                layer?.backgroundColor = fillColor.cgColor
+                layer?.isOpaque = true
+            }
+        }
+        override var isOpaque: Bool { true }
+        override var allowsVibrancy: Bool { false }
+        override func draw(_ dirtyRect: NSRect) {
+            fillColor.setFill()
+            dirtyRect.fill()
         }
     }
 }
+
+struct NearbyWindowSurface: ViewModifier {
+    var usesContainerBackground: Bool = true
+    @ObservedObject private var theme = ThemeManager.shared
+    @Environment(\.colorScheme) private var inheritedScheme
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let base = content
+            .environment(\.colorScheme, theme.resolvedTheme.colorScheme ?? inheritedScheme)
+            .preferredColorScheme(theme.resolvedTheme.colorScheme)
+        if let palette = theme.palette {
+            let styled = base
+                .foregroundStyle(palette.text)
+                .scrollContentBackground(.hidden)
+            if usesContainerBackground {
+                if #available(macOS 15.0, *) {
+                    styled.containerBackground(palette.background, for: .window)
+                } else {
+                    styled.background(palette.background)
+                }
+            } else {
+                styled.background {
+                    NonVibrantOpaqueBackground(color: palette.background)
+                        .ignoresSafeArea()
+                }
+            }
+        } else if usesContainerBackground {
+            base
+        } else {
+            base.background(.thickMaterial, ignoresSafeAreaEdges: .all)
+        }
+    }
+}
+
 extension View {
-    func nearbyCardFocus() -> some View { modifier(NearbyCardFocus()) }
+    func nearbyThemedWindow(usesContainerBackground: Bool = true) -> some View {
+        modifier(NearbyWindowSurface(usesContainerBackground: usesContainerBackground))
+    }
 }

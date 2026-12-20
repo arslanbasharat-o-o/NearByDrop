@@ -130,9 +130,9 @@ struct QRScannerView: View {
     var previewState: QRScannerPreviewState? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Scan a pairing QR")
-                .font(.system(size: 18, weight: .semibold, design: .rounded))
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Scan a Pairing QR Code")
+                .font(.title3.weight(.semibold))
             if previewState == .permissionDenied || (previewState == nil && scanner.denied) {
                 cameraDeniedView
             } else {
@@ -155,63 +155,58 @@ struct QRScannerView: View {
                             }
                     }
                 }
-                .frame(height: 176)
+                .frame(height: 196)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 if previewState == .scanning {
                     Text("Looking for a QR code…")
-                        .font(NearbyTypography.supporting)
-                        .foregroundStyle(theme.secondaryText)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                 } else if !scanner.message.isEmpty {
                     Text(scanner.message)
-                        .font(NearbyTypography.supporting)
-                        .foregroundStyle(theme.secondaryText)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                 }
+                Spacer(minLength: 0)
             }
-            Button("Cancel", role: .cancel) {
+            Button(role: .cancel) {
                 scanner.stop()
                 onCancel()
+            } label: {
+                Text("Cancel")
+                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.nearbySecondary)
-            .frame(maxWidth: .infinity)
+            .buttonStyle(.bordered)
+            .controlSize(.large)
             .keyboardShortcut(.cancelAction)
         }
-        .padding(14)
+        .padding(NearbyWindowMetrics.popoverPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             scanner.onCode = onCode
             if previewState == nil { scanner.start() }
         }
-            .onDisappear {
-                scanner.onCode = nil
-                scanner.stop()
-            }
+        .onDisappear {
+            scanner.onCode = nil
+            scanner.stop()
+        }
     }
 
     private var cameraDeniedView: some View {
-        VStack(spacing: 9) {
-            Spacer(minLength: 0)
-            Image(systemName: "camera.metering.unknown")
-                .font(.system(size: 25, weight: .regular))
-                .foregroundStyle(.primary)
-                .frame(width: 58, height: 58)
-                .nearbyControlSurface(cornerRadius: 16)
-            Text("Camera access is off")
-                .font(NearbyTypography.prominentBody)
+        ContentUnavailableView {
+            Label("Camera Access Is Off", systemImage: "camera")
+        } description: {
             Text("Enable camera access in System Settings to scan pairing QR codes.")
-                .font(NearbyTypography.supporting)
-                .foregroundStyle(theme.secondaryText)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+        } actions: {
             Button("Open Camera Settings") {
                 guard let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") else { return }
                 NSWorkspace.shared.open(settingsURL)
             }
-            .buttonStyle(.nearbyPrimary)
-            .frame(maxWidth: .infinity)
-            Spacer(minLength: 0)
+            .buttonStyle(.borderedProminent)
+            .tint(theme.isCustom ? theme.buttonFill : theme.presentationAccent)
+            .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

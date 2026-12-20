@@ -25,6 +25,15 @@ struct CompletedTransferInfo: Identifiable, Equatable {
     let destinationPath: String
 }
 
+struct QueuedSend: Identifiable {
+    let id = UUID()
+    let roots: [URL]
+    let selection: TransferFileSelection
+    let receiver: RemoteDeviceInfo
+    let scopes: [URL]
+    var title: String { roots.first?.lastPathComponent ?? "Files" }
+}
+
 final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
     enum Tab: String, CaseIterable { case send = "Send", receive = "Receive", history = "Transfers", usb = "USB" }
     private var isPreviewFixture = false
@@ -41,10 +50,21 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
     }
     @Published var urls: [URL] = []
     @Published private(set) var preparingFiles = false
+    @Published private(set) var queuedSends: [QueuedSend] = []
+    @Published private(set) var queuePaused = true
+    @Published private(set) var preparingQueuedFiles = false
+    @Published var queueMessage = "Queue is paused. Add files and a receiver, then run it."
+    @Published private(set) var activeProject: DropProject?
+    @Published private(set) var projectSessionError: String?
+    private var activeProjectScope: URL?
+    private var activeQueuedSend: QueuedSend?
+#if DEBUG
+    var outgoingStartForTesting: ((ShareExtensionDelegate) -> Void)?
+#endif
     var hasPendingSharingWork: Bool {
-        preparingFiles || !urls.isEmpty || choosingRecipient || scanning || showingQR || waitingForQR
+        preparingFiles || preparingQueuedFiles || !queuedSends.isEmpty || activeQueuedSend != nil || activeProject != nil || !urls.isEmpty || choosingRecipient || scanning || showingQR || waitingForQR
             || isShowingUtilitySheet || isChoosingFiles || isChoosingDirectory
-            || usb.busy || usb.isChoosingFiles || !usb.selectedItemIds.isEmpty
+            || usb.mediaImportPreview || usb.busy || usb.isChoosingFiles || !usb.selectedItemIds.isEmpty
     }
     @Published var devices: [RemoteDeviceInfo] = []
     @Published var advertisement = NearbyConnectionManager.AdvertisementState.idle
@@ -175,6 +195,137 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
         return devices.contains { $0.id == id }
     }
 
+    var recoveryAdvice: TransferRecoveryAdvice {
+        TransferRecoveryAdvice.advice(category: lastDiagnosticsErrorCategory, phase: outgoingPhase,
+                                      receiverNearby: retryPeerIsNearby)
+    }
+
+    @MainActor func reviewFailedSelection() {
+        guard !sending, !usb.busy else { return }
+        let sources = selectedSourceURLs
+        if sources.isEmpty { chooseFiles() } else { setFiles(sources) }
+    }
+
+    var canChangeProject: Bool { !sending && incoming.isEmpty && !usb.busy }
+
+    func beginProject(_ project: DropProject) {
+        guard canChangeProject else { projectSessionError = "Finish active transfers before changing the receiving project."; return }
+        do {
+            var stale = false
+            let directory = try URL(resolvingBookmarkData: project.bookmark, options: .withSecurityScope,
+                                    relativeTo: nil, bookmarkDataIsStale: &stale)
+            guard !stale, FileManager.default.fileExists(atPath: directory.path) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            let acquired = directory.startAccessingSecurityScopedResource()
+            guard FileManager.default.isWritableFile(atPath: directory.path) else {
+                if acquired { directory.stopAccessingSecurityScopedResource() }
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            activeProjectScope?.stopAccessingSecurityScopedResource()
+            activeProjectScope = acquired ? directory : nil
+            NearbyConnectionManager.sessionDownloadDirectory = directory
+            downloadDirectory = directory
+            activeProject = project
+            projectSessionError = nil
+        } catch { projectSessionError = "Could not open the project folder. Choose an available project or create a new one." }
+    }
+
+    func endProject() {
+        guard canChangeProject else { projectSessionError = "Finish active transfers before ending the project session."; return }
+        NearbyConnectionManager.sessionDownloadDirectory = nil
+        activeProjectScope?.stopAccessingSecurityScopedResource(); activeProjectScope = nil
+        activeProject = nil
+        projectSessionError = nil
+        downloadDirectory = NearbyConnectionManager.downloadDirectory
+    }
+
+    @MainActor func enqueue(_ roots: [URL], for receiver: RemoteDeviceInfo) {
+        guard !preparingQueuedFiles, queuedSends.count < 20, !roots.isEmpty,
+              let id = receiver.id, !id.hasPrefix("qr:") else {
+            queueMessage = "Choose a discovered receiver and up to 20 queued jobs."
+            return
+        }
+        preparingQueuedFiles = true
+        let scopes = roots.filter { $0.startAccessingSecurityScopedResource() }
+        fileSelectionQueue.async { [weak self] in
+            let selection = TransferFileSafety.expandSelection(roots)
+            DispatchQueue.main.async {
+                guard let self else { scopes.forEach { $0.stopAccessingSecurityScopedResource() }; return }
+                self.preparingQueuedFiles = false
+                guard !selection.urls.isEmpty, selection.urls.count <= TransferFileSafety.maximumFileCount else {
+                    scopes.forEach { $0.stopAccessingSecurityScopedResource() }
+                    self.queueMessage = selection.urls.isEmpty ? selection.emptyMessage : "Each queued job supports up to 128 files."
+                    return
+                }
+                self.queuedSends.append(QueuedSend(roots: roots, selection: selection, receiver: receiver, scopes: scopes))
+                self.queueMessage = "\(self.queuedSends.count) jobs waiting. Files will be checked again before sending."
+                self.startSendingDiscovery()
+                self.startNextQueuedSend()
+            }
+        }
+    }
+
+    @MainActor func chooseQueueFiles(for receiver: RemoteDeviceInfo) {
+        guard !preparingQueuedFiles, !isChoosingFiles else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true; panel.canChooseDirectories = true
+        panel.prompt = "Add to queue"
+        isChoosingFiles = true
+        panel.presentForInteraction { [weak self] response in
+            self?.isChoosingFiles = false
+            if response == .OK { self?.enqueue(panel.urls, for: receiver) }
+        }
+    }
+
+    @MainActor func removeQueuedSend(_ id: UUID) {
+        guard let job = queuedSends.first(where: { $0.id == id }) else { return }
+        job.scopes.forEach { $0.stopAccessingSecurityScopedResource() }
+        queuedSends.removeAll { $0.id == id }
+    }
+
+    func moveQueuedSendUp(_ id: UUID) {
+        guard let index = queuedSends.firstIndex(where: { $0.id == id }), index > 0 else { return }
+        queuedSends.swapAt(index, index - 1)
+    }
+
+    func pauseQueue() { queuePaused = true; queueMessage = "Paused between jobs. The current transfer can finish." }
+
+    @MainActor func runQueue() {
+        queuePaused = false
+        startSendingDiscovery()
+        startNextQueuedSend()
+    }
+
+    @MainActor private func startNextQueuedSend() {
+        guard !queuePaused, !sending, !usb.busy, !preparingFiles, urls.isEmpty,
+              activeQueuedSend == nil, let job = queuedSends.first else {
+            if !queuePaused && !urls.isEmpty && !sending { queueMessage = "Finish or clear the current selection before running the queue." }
+            return
+        }
+        guard let peer = devices.first(where: { $0.id == job.receiver.id }) else {
+            queueMessage = "Waiting for \(job.receiver.name). A new device must be selected explicitly if its identity changes."
+            return
+        }
+        queuedSends.removeFirst()
+        activeQueuedSend = job
+        selectionGeneration = UUID()
+        selectedSourceURLs = job.roots
+        selectedFileSnapshot = job.selection
+        urls = job.selection.urls; displayNames = job.selection.displayNames
+        selectionIdentities = job.selection.identities
+        outgoingLifecycle = OutgoingAttemptLifecycle()
+        queueMessage = "Sending \(job.title) to \(peer.name)"
+        send(to: peer)
+    }
+
+    private func finishQueuedSend(success: Bool) {
+        guard let job = activeQueuedSend else { return }
+        job.scopes.forEach { $0.stopAccessingSecurityScopedResource() }
+        activeQueuedSend = nil
+        if !success { queuePaused = true; queueMessage = "Queue paused. Review the stopped transfer before continuing." }
+    }
+
     private var isDiscoveringDevices = false
     func startSendingDiscovery() {
         guard !isPreviewFixture, !isDiscoveringDevices else { return }
@@ -182,6 +333,7 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
         NearbyConnectionManager.shared.startDeviceDiscovery()
     }
     func stopSendingDiscovery() {
+        guard queuedSends.isEmpty else { return }
         guard isDiscoveringDevices else { return }
         isDiscoveringDevices = false
         NearbyConnectionManager.shared.stopDeviceDiscovery()
@@ -190,6 +342,9 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
     deinit {
         stopSendingDiscovery()
         scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() }
+        queuedSends.flatMap(\.scopes).forEach { $0.stopAccessingSecurityScopedResource() }
+        activeQueuedSend?.scopes.forEach { $0.stopAccessingSecurityScopedResource() }
+        activeProjectScope?.stopAccessingSecurityScopedResource()
         if !isPreviewFixture {
             NearbyConnectionManager.shared.removeShareExtensionDelegate(self)
         }
@@ -400,7 +555,7 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
     @MainActor
     func setFiles(_ newURLs: [URL], completion: (@MainActor @Sendable () -> Void)? = nil) {
         guard !sending, !usb.busy else { return }
-        for directory in preparedShareDirectories where !newURLs.contains(where: { $0.deletingLastPathComponent() == directory }) {
+        for directory in preparedShareDirectories where !newURLs.contains(where: { $0.deletingLastPathComponent() == directory }) && !queuedSends.contains(where: { $0.roots.contains(where: { $0.deletingLastPathComponent() == directory }) }) {
             try? FileManager.default.removeItem(at: directory)
             preparedShareDirectories.remove(directory)
         }
@@ -478,6 +633,16 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
         preparedShareDirectories.insert(url.deletingLastPathComponent())
         tab = .send
         setFiles([url]) { [weak self] in
+            self?.choosingRecipient = true
+            self?.startSendingDiscovery()
+        }
+    }
+
+    @MainActor func stageRecipeFiles(_ outputs: [URL]) {
+        guard !sending, !usb.busy, !outputs.isEmpty else { return }
+        outputs.forEach { preparedShareDirectories.insert($0.deletingLastPathComponent()) }
+        tab = .send
+        setFiles(outputs) { [weak self] in
             self?.choosingRecipient = true
             self?.startSendingDiscovery()
         }
@@ -636,6 +801,9 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 45, execute: expiry)
                     let attemptDelegate = OutgoingAttemptDelegate(model: self, attemptID: attemptID)
                     self.activeOutgoingDelegate = attemptDelegate
+                    #if DEBUG
+                    if let start = self.outgoingStartForTesting { start(attemptDelegate); return }
+                    #endif
                     NearbyConnectionManager.shared.startOutgoingTransfer(
                         deviceID: deviceID,
                         delegate: attemptDelegate,
@@ -661,6 +829,7 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
         outgoingPhase = .failed
         outgoingStatusMessage = "Failed"
         lastDiagnosticsErrorCategory = category
+        finishQueuedSend(success: false)
         resetSpeedTracking()
     }
 
@@ -670,6 +839,8 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
     }
 
     func cancelSend() {
+        pauseQueue()
+        finishQueuedSend(success: false)
         timeout?.cancel()
         timeout = nil
         if let id = chosenID { NearbyConnectionManager.shared.cancelOutgoingTransfer(id: id) }
@@ -691,6 +862,7 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
 
     private func finishOutgoingFailure(_ error: Error, attemptID: UUID, retryAllowed: Bool, outcome: OperationalOutcome = .failed) {
         guard outgoingLifecycle.fail(for: attemptID, retryAllowed: retryAllowed) else { return }
+        finishQueuedSend(success: false)
         finishOutgoingOperation(outcome, error: Self.operationalError(error))
         timeout?.cancel()
         timeout = nil
@@ -799,14 +971,16 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
             FeedbackManager.shared.vibrateSuccess()
             resetSpeedTracking()
 
+            finishQueuedSend(success: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                guard let self, self.chosenID == nil else { return }
+                guard let self, self.chosenID == nil, self.activeOutgoingAttemptID == attemptID else { return }
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                     self.sending = false
                     self.setFiles([])
                     self.sendMessage = ""
                     self.progress = 0
                 }
+                self.startNextQueuedSend()
             }
         }
     }
@@ -936,6 +1110,7 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
             self.devices.removeAll { $0.id == device.id }
             self.devices.append(device)
             self.devices.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            self.startNextQueuedSend()
         }
     }
     func removeDevice(id: String) {
@@ -1071,6 +1246,10 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
             fileURL: fileURL
         )
         history.insert(item, at: 0)
+        if let project = activeProject {
+            WorkspaceLibrary.shared.record(projectID: project.id, name: fileName,
+                                           detail: "\(direction.rawValue) · \(peerName)", url: fileURL)
+        }
         if history.count > 20 { history = Array(history.prefix(20)) }
         if let data = try? JSONEncoder().encode(history) {
             UserDefaults.standard.set(data, forKey: Self.historyKey)
@@ -1092,6 +1271,8 @@ final class TransferModel: NSObject, ObservableObject, ShareExtensionDelegate {
     }
 
     func setDownloadDirectory(_ url: URL) {
+        guard canChangeProject else { error = "Finish active transfers before changing the destination."; return }
+        if activeProject != nil { endProject() }
         NearbyConnectionManager.downloadDirectory = url
         downloadDirectory = url
     }
@@ -1243,164 +1424,174 @@ private final class OutgoingAttemptDelegate: ShareExtensionDelegate {
 struct TransferCompletionCard: View {
     let completed: CompletedTransferInfo
     @ObservedObject var model: TransferModel
+    var contentPadding: CGFloat = 0
     @ObservedObject var theme = ThemeManager.shared
-    @State private var checkmarkScale: CGFloat = 0.3
+    @State private var checkmarkScale: CGFloat = 0.6
     @State private var checkmarkOpacity: Double = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 12) {
-            Spacer(minLength: 6)
+        CenteredScrollView(alignment: .center, padding: contentPadding) {
+            VStack(spacing: 14) {
+                Spacer(minLength: 0)
 
-            ZStack {
-                Circle()
-                    .fill(Color.green.opacity(0.12))
-                    .frame(width: 58, height: 58)
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 40))
+                    .font(.system(size: 44))
                     .foregroundStyle(theme.successColor)
                     .scaleEffect(checkmarkScale)
                     .opacity(checkmarkOpacity)
-            }
-            .onAppear {
-                guard !reduceMotion else {
-                    checkmarkScale = 1.0
-                    checkmarkOpacity = 1.0
-                    return
+                    .accessibilityHidden(true)
+                    .onAppear {
+                        guard !reduceMotion else {
+                            checkmarkScale = 1.0
+                            checkmarkOpacity = 1.0
+                            return
+                        }
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            checkmarkScale = 1.0
+                            checkmarkOpacity = 1.0
+                        }
+                    }
+
+                VStack(spacing: 4) {
+                    Text("Transfer Complete")
+                        .font(.title3.weight(.semibold))
+                    Text(completed.fileCount > 1
+                         ? "Received \(completed.fileCount) files."
+                         : "Received \(completed.fileName).")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
                 }
-                withAnimation(.easeOut(duration: 0.2)) {
-                    checkmarkScale = 1.0
-                    checkmarkOpacity = 1.0
-                }
-            }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Transfer complete")
+                .accessibilityValue(completed.fileCount > 1 ? "Received \(completed.fileCount) files" : "Received \(completed.fileName)")
 
-            .accessibilityHidden(true)
-
-            VStack(spacing: 4) {
-                Text("Transfer complete")
-                    .font(.system(size: 16, weight: .semibold))
-                Text(completed.fileCount > 1
-                     ? "Received \(completed.fileCount) files."
-                     : "Received \(completed.fileName).")
-                    .font(NearbyTypography.metadata)
-                    .foregroundStyle(theme.secondaryText)
-                    .lineLimit(2)
-                     .multilineTextAlignment(.center)
-                     .padding(.horizontal, 16)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Transfer complete")
-            .accessibilityValue(completed.fileCount > 1 ? "Received \(completed.fileCount) files" : "Received \(completed.fileName)")
-
-            HStack(spacing: 6) {
-                Image(systemName: "folder")
+                Label(completed.destinationPath, systemImage: "folder")
                     .font(.caption)
-                    .foregroundStyle(theme.secondaryText)
-                Text(completed.destinationPath)
-                    .font(.caption)
-                    .foregroundStyle(theme.secondaryText)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .nearbyCardSurface(cornerRadius: 7)
 
-            Button("Show in Finder") {
-                if let url = completed.fileURL, FileManager.default.fileExists(atPath: url.path) {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                } else {
-                    TransferModel.openDownloads()
+                VStack(spacing: 8) {
+                    Button {
+                        if let url = completed.fileURL, FileManager.default.fileExists(atPath: url.path) {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        } else {
+                            TransferModel.openDownloads()
+                        }
+                    } label: {
+                        Text("Show in Finder")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(theme.isCustom ? theme.buttonFill : theme.presentationAccent)
+                    .controlSize(.large)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { model.clearCompletedTransfer() }
+                    } label: {
+                        Text("Done")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
                 }
-            }
-            .buttonStyle(.nearbyFullWidthPrimary)
-            .frame(maxWidth: .infinity)
 
-            Button("Done") {
-                withAnimation(.easeInOut(duration: 0.2)) { model.clearCompletedTransfer() }
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.nearbyFullWidthSecondary)
             .frame(maxWidth: .infinity)
-
-            Spacer(minLength: 6)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(16)
-        .nearbyCardSurface(cornerRadius: 14)
     }
 }
 
 struct TransferErrorCard: View {
     let error: String
     @ObservedObject var model: TransferModel
+    var contentPadding: CGFloat = 0
     @ObservedObject var theme = ThemeManager.shared
 
     var body: some View {
-        VStack(spacing: 12) {
-            Spacer(minLength: 6)
+        CenteredScrollView(alignment: .center, padding: contentPadding) {
+            VStack(spacing: 12) {
+                Spacer(minLength: 0)
 
-            Image(systemName: "exclamationmark.circle")
-                .font(.system(size: 38))
-                .foregroundStyle(theme.errorColor)
-                .accessibilityHidden(true)
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 38))
+                    .foregroundStyle(theme.errorColor)
+                    .accessibilityHidden(true)
 
-            Text("Couldn’t save the file")
-                .font(.system(size: 16, weight: .semibold))
-
-            Text(error)
-                .font(.system(size: 10))
-                .foregroundStyle(theme.secondaryText)
-                .multilineTextAlignment(.center)
-                .lineLimit(3)
-                .padding(.horizontal, 20)
+                VStack(spacing: 4) {
+                    Text("Couldn’t Save the File")
+                        .font(.title3.weight(.semibold))
+                    Text(error)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                }
                 .accessibilityLabel("Transfer error")
 
-            if let failed = model.lastFailedIncoming {
-                VStack(spacing: 0) {
-                    ForEach(Array(failed.transfer.files.prefix(3).enumerated()), id: \.offset) { index, file in
-                        HStack(spacing: 8) {
-                            Image(systemName: "doc")
-                                .font(.system(size: 13)).foregroundStyle(theme.presentationAccent)
-                                .frame(width: 28, height: 28)
-                                .background(theme.presentationAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(file.name).font(NearbyTypography.emphasizedMetadata).lineLimit(1)
-                                Text(TransferModel.formatBytes(file.size)).font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
+                if let failed = model.lastFailedIncoming {
+                    GroupBox {
+                        VStack(spacing: 0) {
+                            ForEach(Array(failed.transfer.files.prefix(3).enumerated()), id: \.offset) { index, file in
+                                HStack(spacing: 8) {
+                                    Image(systemName: fileIconInfo(for: file.name, isFolder: false).icon)
+                                        .foregroundStyle(theme.presentationAccent)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(file.name)
+                                            .font(.callout.weight(.medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Text(TransferModel.formatBytes(file.size))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .monospacedDigit()
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.vertical, 4)
+                                if index < min(failed.transfer.files.count, 3) - 1 { Divider() }
                             }
-                            Spacer(minLength: 3)
                         }
-                        .padding(7)
-                        if index < min(failed.transfer.files.count, 3) - 1 { Divider().padding(.leading, 42) }
+                        .padding(4)
                     }
-                }
-                .nearbyControlSurface(cornerRadius: 9)
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.primary.opacity(0.10), lineWidth: 1))
 
-                Label("Some files may already be saved. Check the download folder.", systemImage: "exclamationmark.circle")
-                    .font(NearbyTypography.metadata).foregroundStyle(theme.errorColor)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-
-            HStack(spacing: 8) {
-                Button("Open Downloads", action: TransferModel.openDownloads)
-                    .buttonStyle(.nearbyFullWidthSecondary)
-                    .frame(maxWidth: .infinity)
-                Button("Done", role: .cancel) {
-                    withAnimation(.easeInOut(duration: 0.2)) { model.clearCompletedTransfer() }
+                    Label("Some files may already be saved. Check the download folder.", systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(theme.errorColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.nearbyFullWidthPrimary)
-                .frame(maxWidth: .infinity)
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 8) {
+                    Button {
+                        TransferModel.openDownloads()
+                    } label: {
+                        Text("Open Downloads")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+
+                    Button(role: .cancel) {
+                        withAnimation(.easeInOut(duration: 0.2)) { model.clearCompletedTransfer() }
+                    } label: {
+                        Text("Done")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(theme.isCustom ? theme.buttonFill : theme.presentationAccent)
+                    .controlSize(.large)
+                }
             }
             .frame(maxWidth: .infinity)
-
-            Spacer(minLength: 6)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(16)
-        .nearbyCardSurface(cornerRadius: 14)
     }
 }
 
@@ -1416,70 +1607,88 @@ struct IncomingTransferReceivingCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Receiving from \(item.device.name)")
-                .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Receiving from \(item.device.name)")
+                    .font(.headline)
+                    .lineLimit(1)
 
-            if !item.transfer.files.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(item.transfer.files.prefix(3).enumerated()), id: \.offset) { index, file in
-                        HStack(spacing: 7) {
-                            Image(systemName: "doc").font(.system(size: 12)).foregroundStyle(theme.presentationAccent)
-                                .frame(width: 27, height: 28)
-                                .background(theme.presentationAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(file.name).font(NearbyTypography.emphasizedMetadata).lineLimit(1)
-                                Text(TransferModel.formatBytes(file.size)).font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
+                if !item.transfer.files.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(item.transfer.files.prefix(3).enumerated()), id: \.offset) { index, file in
+                            HStack(spacing: 8) {
+                                Image(systemName: fileIconInfo(for: file.name, isFolder: false).icon)
+                                    .foregroundStyle(theme.presentationAccent)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(file.name)
+                                        .font(.callout.weight(.medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(TransferModel.formatBytes(file.size))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                                Spacer(minLength: 4)
                             }
-                            Spacer(minLength: 2)
+                            .padding(.vertical, 4)
+                            if index < min(item.transfer.files.count, 3) - 1 { Divider() }
                         }
-                        .padding(7)
-                        if index < min(item.transfer.files.count, 3) - 1 { Divider().padding(.leading, 41) }
                     }
+                } else if let description = item.transfer.textDescription {
+                    Text(description)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                .nearbyControlSurface(cornerRadius: 9)
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.primary.opacity(0.10), lineWidth: 1))
-            } else if let description = item.transfer.textDescription {
-                Text(description).font(.system(size: 10)).foregroundStyle(theme.secondaryText)
-            }
 
-            let progress = model.incomingProgress[id]
-            let fraction = totalBytes > 0 ? Double(progress?.bytes ?? 0) / Double(totalBytes) : 0
-            HStack {
-                Text("\(Int(fraction * 100))%")
-                    .font(.system(size: 10, weight: .semibold)).monospacedDigit()
-                Spacer()
-                Text("\(TransferModel.formatBytes(progress?.bytes ?? 0)) of \(TransferModel.formatBytes(totalBytes))")
-                    .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText).monospacedDigit()
-            }
-
-            ProgressView(value: totalBytes > 0 ? fraction : nil)
-                .progressViewStyle(.linear)
-                .accessibilityLabel("Receiving files from \(item.device.name)")
-                .accessibilityValue(totalBytes > 0 ? "\(Int(fraction * 100)) percent" : "In progress")
-
-            HStack {
-                if let progress, progress.bytesPerSecond > 0 {
-                    Text("\(TransferModel.formatBytes(Int64(progress.bytesPerSecond)))/s")
-                    Text("·")
-                    let remainingBytes = max(Int64(0), totalBytes - progress.bytes)
-                    Text("About \(max(1, Int(Double(remainingBytes) / progress.bytesPerSecond))) sec remaining")
+                let progress = model.incomingProgress[id]
+                let fraction = totalBytes > 0 ? Double(progress?.bytes ?? 0) / Double(totalBytes) : 0
+                HStack {
+                    Text("\(Int(fraction * 100))%")
+                        .font(.callout.weight(.semibold))
+                        .monospacedDigit()
+                    Spacer()
+                    Text("\(TransferModel.formatBytes(progress?.bytes ?? 0)) of \(TransferModel.formatBytes(totalBytes))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 }
-                Text("Saving")
-                Spacer()
-            }
-            .font(NearbyTypography.metadata).foregroundStyle(theme.secondaryText)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Transfer status")
-            .accessibilityValue(progress.map { "\(TransferModel.formatBytes($0.bytes)) received" } ?? "Preparing")
 
-            Button("Cancel transfer", role: .cancel) {
-                model.cancelIncomingTransfer(id)
+                ProgressView(value: totalBytes > 0 ? fraction : nil)
+                    .progressViewStyle(.linear)
+                    .tint(theme.presentationAccent)
+                    .accessibilityLabel("Receiving files from \(item.device.name)")
+                    .accessibilityValue(totalBytes > 0 ? "\(Int(fraction * 100)) percent" : "In progress")
+
+                HStack(spacing: 4) {
+                    if let progress, progress.bytesPerSecond > 0 {
+                        Text("\(TransferModel.formatBytes(Int64(progress.bytesPerSecond)))/s")
+                        Text("·")
+                        let remainingBytes = max(Int64(0), totalBytes - progress.bytes)
+                        Text("About \(max(1, Int(Double(remainingBytes) / progress.bytesPerSecond))) sec remaining")
+                    } else {
+                        Text("Saving")
+                    }
+                    Spacer()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Transfer status")
+                .accessibilityValue(progress.map { "\(TransferModel.formatBytes($0.bytes)) received" } ?? "Preparing")
+
+                Button(role: .cancel) {
+                    model.cancelIncomingTransfer(id)
+                } label: {
+                    Text("Cancel Transfer")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
-            .buttonStyle(.nearbyCompactFullWidthSecondary).frame(maxWidth: .infinity)
+            .padding(4)
         }
-        .padding(12)
-        .nearbyCardSurface(cornerRadius: 12)
     }
 }

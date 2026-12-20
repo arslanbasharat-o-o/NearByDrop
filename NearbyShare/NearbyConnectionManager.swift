@@ -327,9 +327,17 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 	private static let downloadScopeLock=NSLock()
 	private static var scopedDownloadDirectory:URL?
 	private static var scopedDownloadDirectoryAccessed=false
+	private static let sessionDirectoryLock = NSLock()
+	private static var storedSessionDirectory: URL?
+	/// A user-selected project session is temporary and must never replace the saved destination.
+	public static var sessionDownloadDirectory: URL? {
+		get { sessionDirectoryLock.lock(); defer { sessionDirectoryLock.unlock() }; return storedSessionDirectory }
+		set { sessionDirectoryLock.lock(); defer { sessionDirectoryLock.unlock() }; storedSessionDirectory = newValue }
+	}
 
 	public static var downloadDirectory: URL {
 		get {
+			if let session = sessionDownloadDirectory { return session }
 			let resolved:URL
 			if let data = UserDefaults.standard.data(forKey: downloadBookmarkKey) {
 				var isStale = false

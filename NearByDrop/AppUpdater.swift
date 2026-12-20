@@ -239,14 +239,17 @@ struct AppUpdateView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                if !updater.message.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                if updater.message.isEmpty {
+                    Text("Software Update")
+                        .font(.body)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: statusSymbol)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.callout.weight(.semibold))
                             .foregroundStyle(statusColor)
                             .accessibilityHidden(true)
                         Text(displayMessage)
-                            .font(NearbyTypography.supporting)
+                            .font(.callout)
                             .foregroundStyle(isFailure ? .primary : .secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .lineLimit(2)
@@ -258,7 +261,7 @@ struct AppUpdateView: View {
 
                 if let lastCheckedMessage {
                     Text(lastCheckedMessage)
-                        .font(NearbyTypography.metadata)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -267,22 +270,30 @@ struct AppUpdateView: View {
 
             if updater.canCancel {
                 Button("Cancel", role: .cancel, action: updater.cancel)
-                    .buttonStyle(.nearbyCompactSecondary)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             }
 
-            Button {
-                if updater.version != nil {
-                    updater.install()
-                } else {
-                    updater.check()
+            if updater.version != nil {
+                Button(action: updater.install) {
+                    Text(updateButtonTitle)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-            } label: {
-                Text(updateButtonTitle)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                .buttonStyle(.borderedProminent)
+                .tint(theme.isCustom ? theme.buttonFill : theme.presentationAccent)
+                .controlSize(.small)
+                .disabled(updater.busy)
+            } else {
+                Button(action: updater.check) {
+                    Text(updateButtonTitle)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(updater.busy)
             }
-            .buttonStyle(updater.version != nil ? .nearbyCompactPrimary : .nearbyCompactSecondary)
-            .disabled(updater.busy)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
